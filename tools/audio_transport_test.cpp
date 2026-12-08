@@ -286,12 +286,15 @@ static void testPcrIgnoresLaggingSourceButFollowsClockStep() {
     require(pcr->pcrCount>before+5,"PCR must follow a large clock step back");
     require(pcr->pcrBackward==0,"a clock step back must carry the discontinuity indicator");
 }
-static void registerSubtitle(MmtTlvDemuxer& demux, uint16_t id = 0x200, uint32_t seq = 1) {
+static void registerSubtitle(MmtTlvDemuxer& demux, uint16_t id = 0x200, uint32_t seq = 1, uint32_t referenceNtpSeconds = 0) {
     Common::WriteStream desc;
     desc.putBe16U(0x8011); desc.put8U(2); desc.putBe16U(0x30); // component_tag 0x30: closed caption
-    // MH-data component: ARIB-TTML (0x0020), language jpn, no start MPU, tmd 0.
-    desc.putBe16U(0x8020); desc.put8U(2+8); desc.putBe16U(0x0020);
-    desc.put8U(0); desc.put8U(0); desc.write({0x6A,0x70,0x6E}); desc.put8U(0); desc.put8U(0); desc.put8U(0);
+    // MH-data component: ARIB-TTML (0x0020), language jpn, no start MPU. With a
+    // reference time the TMD is 0010 and the NTP time and leap byte follow.
+    const bool reference = referenceNtpSeconds != 0;
+    desc.putBe16U(0x8020); desc.put8U(static_cast<uint8_t>(2+8+(reference?9:0))); desc.putBe16U(0x0020);
+    desc.put8U(0); desc.put8U(0); desc.write({0x6A,0x70,0x6E}); desc.put8U(0); desc.put8U(reference?0x20:0); desc.put8U(0);
+    if (reference) { desc.putBe32U(referenceNtpSeconds); desc.putBe32U(0); desc.put8U(0); }
     Common::WriteStream table;
     table.put8U(0x20); table.put8U(0); table.putBe16U(static_cast<uint16_t>(7+17+desc.getData().size()));
     table.put8U(0); table.put8U(2); table.putBe16U(1); table.putBe16U(0); table.put8U(1);
@@ -322,6 +325,37 @@ static void testCaptionManagementIgnoresLaggingSource() {
     feedNtp(remux,940.0);
     require(managementPes==before+1,"caption management data must follow a large clock step back");
 }
+static void testSubtitlePtsWithOffsetBeforeReference() {
+    // An editor exporting a cut 90 s into the program: the PTS offset moves the
+    // program's reference start time 90 s before PTS 0. A cue 100 s into the
+    // program is then 10 s into the cut, which is where the clock is.
+    constexpr uint32_t kNtpUnix=2208988800u, kProgram=1000;
+    MmtTlvDemuxer demux; registerSubtitle(demux,0x200,1,kNtpUnix+kProgram); RemuxerHandler remux(demux);
+    remux.setPtsOffset(int64_t{kProgram+90}*90000);
+    std::vector<uint64_t> statementPts;
+    remux.setOutputCallback([&](const uint8_t* p,size_t n){
+        if(n<188||!(p[1]&0x40)||(((p[1]&0x1f)<<8)|p[2])==0x1ff) return;
+        const size_t s=(p[3]&0x20)?5+p[4]:4;
+        if(s+14>188||p[s]!=0||p[s+1]!=0||p[s+2]!=1||p[s+3]!=0xBD||!(p[s+7]&0x80)) return;
+        const uint8_t* q=p+s+9;
+        const uint64_t pts=(uint64_t((q[0]>>1)&7)<<30)|(uint64_t(q[1])<<22)|(uint64_t(q[2]>>1)<<15)|(uint64_t(q[3])<<7)|(q[4]>>1);
+        const uint8_t* body=p+s+9+p[s+8];
+        const size_t dg=3+(body[2]&0x0f);
+        if(body+dg<p+188&&(body[dg]>>2)!=0&&(body[dg]>>2)!=0x20) statementPts.push_back(pts);
+    });
+    feedNtp(remux,kProgram+100.0);
+    const std::string ttml=
+        "<tt xmlns='http://www.w3.org/ns/ttml' xmlns:tts='http://www.w3.org/ns/ttml#styling'>"
+        "<head><styling><style xml:id='base' tts:fontSize='36px 36px'/>"
+        "<style xml:id='pos' tts:origin='120px 800px' tts:extent='1680px 200px'/></styling>"
+        "<layout><region xml:id='r' style='pos'/></layout></head>"
+        "<body><div><p region='r' begin='00:01:40.000' end='00:01:42.000'><span style='base'>a</span></p></div></body></tt>";
+    MfuData mfu{}; mfu.data.assign(ttml.begin(),ttml.end());
+    remux.onSubtitleData(*demux.getStream(0x200),mfu);
+    require(!statementPts.empty(),"the caption must be written");
+    const uint64_t pts=statementPts.front();
+    require(pts>=90000*9&&pts<=90000*11,"a cue must land at its place in the cut, not at the clock plus its program time");
+}
 static void testDescriptorTextStaysArib() {
     VideoComponentDescriptor video{};
     video.videoResolution=6;video.videoAspectRatio=3;video.componentTag=0;
@@ -341,7 +375,7 @@ int main() {
     for(size_t split=1;split<rawAudio().size();++split) {
         testSplit(split,false,false);testSplit(split,true,false);testSplit(split,false,true);
     }
-    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();testPcrIgnoresLaggingSourceButFollowsClockStep();testCaptionManagementIgnoresLaggingSource();testDescriptorTextStaysArib();
+    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();testPcrIgnoresLaggingSourceButFollowsClockStep();testCaptionManagementIgnoresLaggingSource();testSubtitlePtsWithOffsetBeforeReference();testDescriptorTextStaysArib();
     std::puts("PASS: fragmented ADTS/LOAS audio, 22.2ch routing, timestamps, PES lengths and loss/size recovery");return 0;
  } catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

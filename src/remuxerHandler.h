@@ -111,7 +111,7 @@ private:
 	static uint16_t appDataPid(uint16_t pmtPid) { return static_cast<uint16_t>(pmtPid - 0x100); }
 	uint64_t appDataClock90k() const { return lastPcr / 300; }
 	void convertAndWriteSubtitle(const MmtTlv::MmtStream& mmtStream, const std::string& ttml);
-	std::optional<uint64_t> subtitleBasePts(const MmtTlv::AdditionalAribSubtitleInfo& subtitleInfo) const;
+	std::optional<int64_t> subtitleBasePts(const MmtTlv::AdditionalAribSubtitleInfo& subtitleInfo) const;
 	void noteUnconvertedDescriptor(const char* table, uint16_t descriptorTag) { ++unconvertedDescriptors[{ table, descriptorTag }]; }
 	void noteAssetLeftOut(uint16_t serviceId, uint16_t packetId, uint32_t assetType, const char* reason);
 	uint16_t pmtPidForService(uint16_t serviceId);
