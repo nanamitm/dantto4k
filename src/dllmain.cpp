@@ -6,12 +6,14 @@
 #include "smartCard.h"
 #include "tsduckNames.h"
 #include <memory>
+#include <mutex>
 
 BonDriverContext g_bonDriverContext;
 
 namespace {
 
 HINSTANCE hModule = nullptr;
+std::mutex legacyMmtsSessionMutex;
 uint32_t legacyMmtsSessionId = 0;
 std::unique_ptr<MmtTlv::DemuxerTeeHandler> demuxerTeeHandler;
 
@@ -41,13 +43,18 @@ public:
 RecordingMapHandler recordingMapHandler;
 
 std::string getConfigFilePath(void* hModule) {
-    char g_IniFilePath[_MAX_PATH];
-    GetModuleFileNameA((HMODULE)hModule, g_IniFilePath, _MAX_PATH);
+    char g_IniFilePath[_MAX_PATH]{};
+    DWORD len = GetModuleFileNameA((HMODULE)hModule, g_IniFilePath, _MAX_PATH);
+    if (len == 0 || len >= _MAX_PATH) {
+        return {};
+    }
 
-    char drive[_MAX_DRIVE];
-    char dir[_MAX_DIR];
-    char fname[_MAX_FNAME];
-    _splitpath_s(g_IniFilePath, drive, sizeof(drive), dir, sizeof(dir), fname, sizeof(fname), NULL, NULL);
+    char drive[_MAX_DRIVE]{};
+    char dir[_MAX_DIR]{};
+    char fname[_MAX_FNAME]{};
+    if (_splitpath_s(g_IniFilePath, drive, sizeof(drive), dir, sizeof(dir), fname, sizeof(fname), NULL, NULL) != 0) {
+        return {};
+    }
     snprintf(g_IniFilePath, sizeof(g_IniFilePath), "%s%s%s.ini", drive, dir, fname);
 
     return g_IniFilePath;
@@ -141,17 +148,35 @@ extern "C" __declspec(dllexport) BOOL WINAPI IsMmtsRecordingAvailable() {
 }
 
 extern "C" __declspec(dllexport) BOOL WINAPI StartMmtsSave(const wchar_t* path, BOOL overwrite) {
-    if (legacyMmtsSessionId != 0) {
-        MmtsRecorder::Stop(legacyMmtsSessionId);
+    uint32_t oldSessionId = 0;
+    {
+        std::lock_guard<std::mutex> lock(legacyMmtsSessionMutex);
+        oldSessionId = legacyMmtsSessionId;
         legacyMmtsSessionId = 0;
     }
-    return MmtsRecorder::Start(path, overwrite != FALSE, &legacyMmtsSessionId) ? TRUE : FALSE;
+    if (oldSessionId != 0) {
+        MmtsRecorder::Stop(oldSessionId);
+    }
+    uint32_t newSessionId = 0;
+    if (!MmtsRecorder::Start(path, overwrite != FALSE, &newSessionId)) {
+        return FALSE;
+    }
+    {
+        std::lock_guard<std::mutex> lock(legacyMmtsSessionMutex);
+        legacyMmtsSessionId = newSessionId;
+    }
+    return TRUE;
 }
 
 extern "C" __declspec(dllexport) void WINAPI StopMmtsSave() {
-    if (legacyMmtsSessionId != 0) {
-        MmtsRecorder::Stop(legacyMmtsSessionId);
+    uint32_t oldSessionId = 0;
+    {
+        std::lock_guard<std::mutex> lock(legacyMmtsSessionMutex);
+        oldSessionId = legacyMmtsSessionId;
         legacyMmtsSessionId = 0;
+    }
+    if (oldSessionId != 0) {
+        MmtsRecorder::Stop(oldSessionId);
     }
 }
 

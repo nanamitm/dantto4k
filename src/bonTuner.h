@@ -46,7 +46,10 @@ public:
 	bool isPassthrough() const { return passthrough.load(std::memory_order_acquire); }
 
 protected:
+	const bool getTsStreamLocked(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* pdwRemain);
+
 	std::atomic<bool> passthrough{false};
+	void* hBonDriverDLL = nullptr;
 	IBonDriver2* pBonDriver2 = nullptr;
 	std::vector<uint8_t> inputBuffer;
 	std::vector<uint8_t> outputBuffer;
