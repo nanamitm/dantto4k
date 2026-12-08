@@ -17,7 +17,7 @@ bool DataUnit::unpack(Common::ReadStream& stream, bool timedFlag, bool aggregate
 			}
 			else {
 				dataUnitLength = stream.getBe16U();
-				dataUnitLength = std::min(dataUnitLength, static_cast<uint16_t>(stream.leftBytes()));
+				dataUnitLength = static_cast<uint16_t>(std::min<size_t>(dataUnitLength, stream.leftBytes()));
 
 				movieFragmentSequenceNumber = stream.getBe32U();
 				sampleNumber = stream.getBe32U();
