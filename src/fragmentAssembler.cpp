@@ -7,7 +7,7 @@ bool FragmentAssembler::assemble(const std::vector<uint8_t>& fragment, Fragmenta
     switch (fragmentationIndicator) {
     case FragmentationIndicator::NotFragmented:
         if (state == State::InFragment) {
-            return false;
+            data.clear();
         }
 
         data.insert(data.end(), fragment.begin(), fragment.end());
@@ -15,7 +15,7 @@ bool FragmentAssembler::assemble(const std::vector<uint8_t>& fragment, Fragmenta
         return true;
     case FragmentationIndicator::FirstFragment:
         if (state == State::InFragment) {
-            return false;
+            data.clear();
         }
 
         state = State::InFragment;
@@ -71,16 +71,10 @@ void FragmentAssembler::clear() {
 bool FragmentValidator::validate(FragmentationIndicator fragmentationIndicator, uint32_t packetSequenceNumber) {
     switch (fragmentationIndicator) {
     case FragmentationIndicator::NotFragmented:
-        if (state == State::InFragment) {
-            return false;
-        }
         state = State::NotStarted;
         return true;
 
     case FragmentationIndicator::FirstFragment:
-        if (state == State::InFragment) {
-            return false;
-        }
         state = State::InFragment;
         return true;
 

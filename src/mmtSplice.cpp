@@ -150,7 +150,7 @@ bool walkDescriptors(const uint8_t* desc, size_t len, Fn&& fn)
     while (pos + 3 <= len) {
         const uint16_t tag = be16(desc + pos);
         size_t hdr, dlen;
-        if (tag == 0xF001 || tag == 0xF002) { // 16-bit-length descriptors
+        if (tag >= 0xF000) { // 16-bit-length descriptors
             if (pos + 4 > len) return false;
             hdr = 4;
             dlen = be16(desc + pos + 2);
@@ -251,7 +251,15 @@ bool parsePacket(const uint8_t* data, size_t avail, PacketInfo& out)
         if (left < pos + 38 + 4)
             return true;
         pos += 38 + 4;
-    } else if (headerType != 0x61 && headerType != 0x20 && headerType != 0x21) {
+    } else if (headerType == 0x20) { // partial IPv4 + partial UDP
+        if (left < pos + 20)
+            return true;
+        pos += 20;
+    } else if (headerType == 0x21) { // IPv4 identifier
+        if (left < pos + 2)
+            return true;
+        pos += 2;
+    } else if (headerType != 0x61) {
         return true; // unknown compression; treat as opaque
     }
 
@@ -363,7 +371,8 @@ void forEachMfuChunk(const std::vector<VideoAu>& aus, size_t maxFrag, Emit&& emi
         for (const auto& [off, size] : nals) {
             if (size == 0)
                 continue;
-            if (4 + size <= maxFrag || maxFrag <= 4) {
+            const size_t effectiveMaxFrag = std::clamp<size_t>(maxFrag, 5, 65498);
+            if (4 + size <= effectiveMaxFrag) {
                 MfuChunk c;
                 c.data = au.annexb.data();
                 putBe32(c.head, static_cast<uint32_t>(size));
@@ -378,7 +387,7 @@ void forEachMfuChunk(const std::vector<VideoAu>& aus, size_t maxFrag, Emit&& emi
                 while (done < size) {
                     MfuChunk c;
                     c.data = au.annexb.data();
-                    size_t budget = maxFrag;
+                    size_t budget = effectiveMaxFrag;
                     if (first) {
                         putBe32(c.head, static_cast<uint32_t>(size));
                         budget -= 4;
@@ -697,6 +706,7 @@ bool shiftTlvNtpTimestamps(std::vector<uint8_t>& packet, int64_t shiftUs)
     uint8_t* ntp = udp + 8;
     uint32_t csum = static_cast<uint32_t>((udp[6] << 8) | udp[7]);
 
+    const bool hasCsum = (csum != 0);
     const int64_t delta = usToNtpDelta(shiftUs);
     for (int t = 0; t < 4; t++) {
         uint8_t* p = ntp + 16 + t * 8;
@@ -706,7 +716,7 @@ bool shiftTlvNtpTimestamps(std::vector<uint8_t>& packet, int64_t shiftUs)
         const uint64_t shifted = v + static_cast<uint64_t>(delta);
         for (int i = 0; i < 8; i++)
             p[i] = static_cast<uint8_t>(shifted >> (8 * (7 - i)));
-        if (csum != 0) {
+        if (hasCsum) {
             // Incremental UDP checksum update (RFC 1624): adjust per 16-bit word.
             for (int w = 0; w < 4; w++) {
                 const uint16_t oldW = static_cast<uint16_t>((v >> (16 * (3 - w))) & 0xFFFF);
@@ -718,9 +728,10 @@ bool shiftTlvNtpTimestamps(std::vector<uint8_t>& packet, int64_t shiftUs)
             }
         }
     }
-    if (csum != 0) {
-        udp[6] = static_cast<uint8_t>(csum >> 8);
-        udp[7] = static_cast<uint8_t>(csum);
+    if (hasCsum) {
+        const uint16_t outCsum = (csum == 0) ? 0xFFFF : static_cast<uint16_t>(csum);
+        udp[6] = static_cast<uint8_t>(outCsum >> 8);
+        udp[7] = static_cast<uint8_t>(outCsum);
     }
     return true;
 }
