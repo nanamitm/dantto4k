@@ -150,7 +150,9 @@ DemuxStatus MmtTlvDemuxer::demux(Common::ReadStream& stream) {
                         break;
                     }
 
-                    demuxerHandler->onNtp(ntp);
+                    if (demuxerHandler) {
+                        demuxerHandler->onNtp(ntp);
+                    }
                 }
             }
             break;
@@ -203,7 +205,9 @@ DemuxStatus MmtTlvDemuxer::demux(Common::ReadStream& stream) {
 
                     auto mmtStream = getStream(mmtp.packetId);
                     if (mmtStream) {
-                        mmtStream->mpuProcessor->clear();
+                        if (mmtStream->mpuProcessor) {
+                            mmtStream->mpuProcessor->clear();
+                        }
                         auto validator = getFragmentValidator(mmtp.packetId);
                         validator->clear();
                         auto assembler = getAssembler(mmtp.packetId);
@@ -406,6 +410,9 @@ void MmtTlvDemuxer::processTlvTable(Common::ReadStream& stream) {
 }
 
 void MmtTlvDemuxer::processMmtTable(Common::ReadStream& stream) {
+    if (stream.leftBytes() < 1) {
+        return;
+    }
     uint8_t tableId = stream.peek8U();
     processMmtTableStatistics(tableId);
 
@@ -656,7 +663,7 @@ void MmtTlvDemuxer::processMmtPackageTable(const Mpt& mpt) {
     }
 
     for (const auto& asset : mpt.assets) {
-        MmtStream* mmtStream = nullptr;
+        std::vector<MmtStream*> assetStreams;
 
         for (const auto& locationInfo : asset.locationInfos) {
             if (locationInfo.locationType == 0) {
@@ -668,7 +675,7 @@ void MmtTlvDemuxer::processMmtPackageTable(const Mpt& mpt) {
                         locationInfo.packetId,
                         locationInfo.packetId
                     );
-                    mmtStream = &it->second;
+                    MmtStream* mmtStream = &it->second;
                     mmtStream->assetType = asset.assetType;
                     if (inserted) {
                         // Allocate globally; MPT-local indices alias other services.
@@ -685,71 +692,74 @@ void MmtTlvDemuxer::processMmtPackageTable(const Mpt& mpt) {
                     }
 
                     statistics.getMmtStat(locationInfo.packetId)->assetType = asset.assetType;
+                    assetStreams.push_back(mmtStream);
                 }
             }
         }
 
-        if (!mmtStream) {
+        if (assetStreams.empty()) {
             continue;
         }
 
-        if (asset.assetType == AssetType::stpp) {
-            mmtStream->subtitleInfo.reset();
-        }
+        for (MmtStream* mmtStream : assetStreams) {
+            if (asset.assetType == AssetType::stpp) {
+                mmtStream->subtitleInfo.reset();
+            }
 
-        for (const auto& descriptor : asset.descriptors.list) {
-            switch (descriptor->getDescriptorTag()) {
-            case MpuTimestampDescriptor::kDescriptorTag:
-            {
-                processMpuTimestampDescriptor(*static_cast<const MpuTimestampDescriptor*>(descriptor.get()), *mmtStream);
-                break;
-            }
-            case MpuExtendedTimestampDescriptor::kDescriptorTag:
-            {
-                processMpuExtendedTimestampDescriptor(*static_cast<const MpuExtendedTimestampDescriptor*>(descriptor.get()), *mmtStream);
-                break;
-            }
-            case MhStreamIdentificationDescriptor::kDescriptorTag:
-            {
-                const auto* mmtDescriptor = static_cast<const MhStreamIdentificationDescriptor*>(descriptor.get());
-                mmtStream->componentTag = mmtDescriptor->componentTag;
-                break;
-            }
-            case VideoComponentDescriptor::kDescriptorTag:
-            {
-                const auto* mmtDescriptor = static_cast<const VideoComponentDescriptor*>(descriptor.get());
-                mmtStream->videoComponentDescriptor = *mmtDescriptor;
-
-                statistics.getMmtStat(mmtStream->packetId)->videoResolution = mmtDescriptor->videoResolution;
-                statistics.getMmtStat(mmtStream->packetId)->videoAspectRatio = mmtDescriptor->videoAspectRatio;
-                break;
-            }
-            case MhAudioComponentDescriptor::kDescriptorTag:
-            {
-                const auto* mmtDescriptor = static_cast<const MhAudioComponentDescriptor*>(descriptor.get());
-                mmtStream->mhAudioComponentDescriptor = *mmtDescriptor;
-                
-                statistics.getMmtStat(mmtStream->packetId)->audioComponentType = mmtDescriptor->componentType;
-                statistics.getMmtStat(mmtStream->packetId)->audioSamplingRate = mmtDescriptor->samplingRate;
-                break;
-            }
-            case MhDataComponentDescriptor::kDescriptorTag:
-            {
-                const auto* mmtDescriptor = static_cast<const MhDataComponentDescriptor*>(descriptor.get());
-                if (asset.assetType == AssetType::stpp && mmtDescriptor->dataComponentId == 0x0020) {
-                    // Only publish a fully parsed descriptor. A truncated one
-                    // leaves the struct half-filled, and the subtitle path
-                    // treats an engaged subtitleInfo as authoritative - it
-                    // would signal ARIB-TTML with a zero reference time and
-                    // copy the language code straight into the output stream.
-                    AdditionalAribSubtitleInfo subtitleInfo;
-                    Common::ReadStream stream(mmtDescriptor->additionalDataComponentInfo);
-                    if (subtitleInfo.unpack(stream)) {
-                        mmtStream->subtitleInfo = std::move(subtitleInfo);
-                    }
+            for (const auto& descriptor : asset.descriptors.list) {
+                switch (descriptor->getDescriptorTag()) {
+                case MpuTimestampDescriptor::kDescriptorTag:
+                {
+                    processMpuTimestampDescriptor(*static_cast<const MpuTimestampDescriptor*>(descriptor.get()), *mmtStream);
+                    break;
                 }
-                break;
-            }
+                case MpuExtendedTimestampDescriptor::kDescriptorTag:
+                {
+                    processMpuExtendedTimestampDescriptor(*static_cast<const MpuExtendedTimestampDescriptor*>(descriptor.get()), *mmtStream);
+                    break;
+                }
+                case MhStreamIdentificationDescriptor::kDescriptorTag:
+                {
+                    const auto* mmtDescriptor = static_cast<const MhStreamIdentificationDescriptor*>(descriptor.get());
+                    mmtStream->componentTag = mmtDescriptor->componentTag;
+                    break;
+                }
+                case VideoComponentDescriptor::kDescriptorTag:
+                {
+                    const auto* mmtDescriptor = static_cast<const VideoComponentDescriptor*>(descriptor.get());
+                    mmtStream->videoComponentDescriptor = *mmtDescriptor;
+
+                    statistics.getMmtStat(mmtStream->packetId)->videoResolution = mmtDescriptor->videoResolution;
+                    statistics.getMmtStat(mmtStream->packetId)->videoAspectRatio = mmtDescriptor->videoAspectRatio;
+                    break;
+                }
+                case MhAudioComponentDescriptor::kDescriptorTag:
+                {
+                    const auto* mmtDescriptor = static_cast<const MhAudioComponentDescriptor*>(descriptor.get());
+                    mmtStream->mhAudioComponentDescriptor = *mmtDescriptor;
+
+                    statistics.getMmtStat(mmtStream->packetId)->audioComponentType = mmtDescriptor->componentType;
+                    statistics.getMmtStat(mmtStream->packetId)->audioSamplingRate = mmtDescriptor->samplingRate;
+                    break;
+                }
+                case MhDataComponentDescriptor::kDescriptorTag:
+                {
+                    const auto* mmtDescriptor = static_cast<const MhDataComponentDescriptor*>(descriptor.get());
+                    if (asset.assetType == AssetType::stpp && mmtDescriptor->dataComponentId == 0x0020) {
+                        // Only publish a fully parsed descriptor. A truncated one
+                        // leaves the struct half-filled, and the subtitle path
+                        // treats an engaged subtitleInfo as authoritative - it
+                        // would signal ARIB-TTML with a zero reference time and
+                        // copy the language code straight into the output stream.
+                        AdditionalAribSubtitleInfo subtitleInfo;
+                        Common::ReadStream stream(mmtDescriptor->additionalDataComponentInfo);
+                        if (subtitleInfo.unpack(stream)) {
+                            mmtStream->subtitleInfo = std::move(subtitleInfo);
+                        }
+                    }
+                    break;
+                }
+                }
             }
         }
         for (const auto& locationInfo : asset.locationInfos) {
@@ -836,9 +846,9 @@ void MmtTlvDemuxer::processMpuTimestampDescriptor(const MpuTimestampDescriptor& 
 }
 
 void MmtTlvDemuxer::processMpuExtendedTimestampDescriptor(const MpuExtendedTimestampDescriptor& descriptor, MmtStream& mmtStream) {
-    if (descriptor.timescaleFlag) {
+    if (descriptor.timescaleFlag && descriptor.timescale > 0 && descriptor.timescale <= static_cast<uint32_t>(INT_MAX)) {
         mmtStream.timeBase.num = 1;
-        mmtStream.timeBase.den = descriptor.timescale;
+        mmtStream.timeBase.den = static_cast<int>(descriptor.timescale);
     }
 
     auto updateTimestamp = [](auto& target, const auto& source) {
@@ -1062,9 +1072,10 @@ void MmtTlvDemuxer::processMpu(Common::ReadStream& stream) {
         }
         else {
             if (assembler->assemble(dataUnit.data, mpu.fragmentationIndicator, mmtp.packetSequenceNumber)) {
-                Common::ReadStream dataStream(assembler->data);
-                processMfuData(dataStream);
+                std::vector<uint8_t> assembled = std::move(assembler->data);
                 assembler->clear();
+                Common::ReadStream dataStream(assembled);
+                processMfuData(dataStream);
             }
         }
     }
@@ -1076,7 +1087,8 @@ void MmtTlvDemuxer::processMpu(Common::ReadStream& stream) {
             }
 
             if (mmtStream->assetType == AssetType::hev1 ||
-                mmtStream->assetType == AssetType::mp4a) {
+                mmtStream->assetType == AssetType::mp4a ||
+                mmtStream->assetType == AssetType::aapp) {
                 if (validator->validate(mpu.fragmentationIndicator, mmtp.packetSequenceNumber)) {
                     Common::ReadStream dataStream(dataUnit.data);
                     processMfuData(dataStream);
@@ -1087,9 +1099,10 @@ void MmtTlvDemuxer::processMpu(Common::ReadStream& stream) {
             }
             else {
                 if (assembler->assemble(dataUnit.data, mpu.fragmentationIndicator, mmtp.packetSequenceNumber)) {
-                    Common::ReadStream dataStream(assembler->data);
-                    processMfuData(dataStream);
+                    std::vector<uint8_t> assembled = std::move(assembler->data);
                     assembler->clear();
+                    Common::ReadStream dataStream(assembled);
+                    processMfuData(dataStream);
                 }
             }
         }
@@ -1157,9 +1170,10 @@ void MmtTlvDemuxer::processSignalingMessages(Common::ReadStream& stream) {
 
     if (!signalingMessage.aggregationFlag) {
         if (assembler->assemble(signalingMessage.payload, signalingMessage.fragmentationIndicator, mmtp.packetSequenceNumber)) {
-            Common::ReadStream messageStream(assembler->data);
-            processSignalingMessage(messageStream);
+            std::vector<uint8_t> assembled = std::move(assembler->data);
             assembler->clear();
+            Common::ReadStream messageStream(assembled);
+            processSignalingMessage(messageStream);
         }
     }
     else {
@@ -1183,15 +1197,19 @@ void MmtTlvDemuxer::processSignalingMessages(Common::ReadStream& stream) {
             nstream.read(message.data(), length);
 
             if (assembler->assemble(message, signalingMessage.fragmentationIndicator, mmtp.packetSequenceNumber)) {
-                Common::ReadStream messageStream(assembler->data);
-                processSignalingMessage(messageStream);
+                std::vector<uint8_t> assembled = std::move(assembler->data);
                 assembler->clear();
+                Common::ReadStream messageStream(assembled);
+                processSignalingMessage(messageStream);
             }
         }
     }
 }
 
 void MmtTlvDemuxer::processSignalingMessage(Common::ReadStream& stream) {
+    if (stream.leftBytes() < 2) {
+        return;
+    }
     MmtMessageId id = static_cast<MmtMessageId>(stream.peekBe16U());
 
     switch (id) {
