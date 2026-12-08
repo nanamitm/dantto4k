@@ -783,18 +783,28 @@ void RemuxerHandler::writeSubtitle(const MmtTlv::MmtStream& mmtStream, const B24
 }
 
 void RemuxerHandler::writeCaptionManagementData(uint64_t pts) {
-    // Write CaptionManagementData every 0.5 seconds
-    if (lastCaptionManagementDataPts != 0 && pts >= lastCaptionManagementDataPts && lastCaptionManagementDataPts + 90 * 500 > pts) {
-        return;
-    }
-
-    if (lastCaptionManagementDataPts == 0 || pts < lastCaptionManagementDataPts) {
+    // Write CaptionManagementData every 0.5 seconds. The two callers (NTP and
+    // subtitle PTS) can disagree by a fraction of a second, so a small step
+    // back is ignored rather than resetting the schedule; only a large step
+    // back (a real clock discontinuity) restarts it.
+    constexpr uint64_t kInterval90k = 90 * 500;
+    constexpr uint64_t kDiscontinuity90k = 90 * 10000;
+    if (lastCaptionManagementDataPts == 0) {
         lastCaptionManagementDataPts = pts;
     }
+    else if (pts < lastCaptionManagementDataPts) {
+        if (lastCaptionManagementDataPts - pts < kDiscontinuity90k) {
+            return;
+        }
+        lastCaptionManagementDataPts = pts;
+    }
+    else if (pts < lastCaptionManagementDataPts + kInterval90k) {
+        return;
+    }
     else {
-        lastCaptionManagementDataPts += 90 * 500;
+        lastCaptionManagementDataPts += kInterval90k;
 
-        if (lastCaptionManagementDataPts + 90 * 500 <= pts) {
+        if (lastCaptionManagementDataPts + kInterval90k <= pts) {
             lastCaptionManagementDataPts = pts;
         }
     }
