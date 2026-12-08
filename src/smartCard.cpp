@@ -1,4 +1,5 @@
 #include "smartCard.h"
+#include <cstring>
 #include <sstream>
 #include "config.h"
 

@@ -1,5 +1,6 @@
 #include "casProxyClient.h"
 #include "smartCard.h"
+#include <algorithm>
 #include <array>
 #include <future>
 
