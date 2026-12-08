@@ -208,6 +208,18 @@ static void testChunkingAndResync() {
     const auto v = verify(shifted);
     require(v->getTotals().syncLosses == 1, "a run of garbage is one sync loss");
     require(v->getTotals().packets == whole->getTotals().packets, "packets after the garbage must be recovered");
+
+    // Garbage right before the last packet: fed byte by byte, that packet is
+    // held back until finish() says no sync byte will follow it.
+    auto tail = stream.bytes;
+    tail.insert(tail.end() - 188, garbage.begin(), garbage.end());
+    TsVerifier bytewise;
+    for (uint8_t byte : tail) {
+        bytewise.feed(&byte, 1);
+    }
+    bytewise.finish();
+    require(bytewise.getTotals().packets == whole->getTotals().packets,
+        "the last packet after a resync must not be lost at the end of the input");
 }
 
 static void expectProblem(const char* what, const std::function<void(Stream&)>& damage,

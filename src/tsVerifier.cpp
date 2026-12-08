@@ -179,6 +179,14 @@ void TsVerifier::feed(const uint8_t* data, size_t size) {
     }
 }
 
+void TsVerifier::finish() {
+    if (carry.size() == kPacketSize && carry[0] == kSyncByte) {
+        processPacket(carry.data());
+        inSyncLoss = false;
+    }
+    carry.clear();
+}
+
 void TsVerifier::processPacket(const uint8_t* p) {
     ++totals.packets;
     const uint16_t pid = static_cast<uint16_t>(((p[1] & 0x1F) << 8) | p[2]);
