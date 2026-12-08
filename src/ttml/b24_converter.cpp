@@ -307,6 +307,16 @@ public:
             std::optional<SpanRegionMode> paragraph_region_mode;
             bool has_mixed_region_modes = false;
             for (const auto& span : paragraph.spans) {
+                bool has_text = false;
+                for (const auto& item : span.content) {
+                    if (const auto* text = std::get_if<std::string>(&item); text && !text->empty()) {
+                        has_text = true;
+                        break;
+                    }
+                }
+                if (!has_text) {
+                    continue;
+                }
                 const bool has_origin = span.region && span.region->style.origin.has_value();
                 const bool has_extent = span.region && span.region->style.extent.has_value();
                 if (has_origin != has_extent) {
@@ -669,8 +679,10 @@ private:
                     // MSZ halves the whole character cell horizontally, spacing
                     // included, and SSZ halves it both ways (ARIB STD-B24), so
                     // the spacings are sent doubled for those sizes.
-                    const bool middle_size = style.font_size && style.font_size->x == 72 && style.font_size->y == 144;
-                    const bool small_size = style.font_size && style.font_size->x == 72 && style.font_size->y == 72;
+                    const uint32_t scaled_w = style.font_size ? to_dots(style.font_size->x * layoutScale_, 1.0) : 0;
+                    const uint32_t scaled_h = style.font_size ? to_dots(style.font_size->y * layoutScale_, 1.0) : 0;
+                    const bool middle_size = style.font_size && scaled_w == 18 && scaled_h == 36;
+                    const bool small_size = style.font_size && scaled_w == 18 && scaled_h == 18;
                     const double horizontal_scale = middle_size || small_size ? 0.5 : 1.0;
                     const double vertical_scale = small_size ? 0.5 : 1.0;
                     if (style.letter_spacing) {
@@ -782,18 +794,20 @@ private:
         if (style.font_size) {
             const double font_width = style.font_size->x;
             const double font_height = style.font_size->y;
-            uint32_t composition_width = to_dots(144 * layoutScale_);
-            uint32_t composition_height = to_dots(144 * layoutScale_);
+            const uint32_t scaled_w = to_dots(font_width * layoutScale_, 1.0);
+            const uint32_t scaled_h = to_dots(font_height * layoutScale_, 1.0);
+            uint32_t composition_width = 36;
+            uint32_t composition_height = 36;
             uint8_t character_size = B24ControlSet::NSZ;
-            if (font_width == 72 && font_height == 144) {
+            if (scaled_w == 18 && scaled_h == 36) {
                 character_size = B24ControlSet::MSZ;
             }
-            else if (font_width == 72 && font_height == 72) {
+            else if (scaled_w == 18 && scaled_h == 18) {
                 character_size = B24ControlSet::SSZ;
             }
             else {
-                composition_width = to_dots(font_width * layoutScale_, 1.0);
-                composition_height = to_dots(font_height * layoutScale_, 1.0);
+                composition_width = scaled_w;
+                composition_height = scaled_h;
             }
             set_character_composition(composition_width, composition_height);
             set_character_size(character_size);

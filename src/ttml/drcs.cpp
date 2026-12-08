@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
@@ -177,6 +178,7 @@ struct PathParser {
         Point control{};
         char lastCurve = 0;
         while (skipWs()) {
+            const size_t startPos = pos;
             if (isCommand(peek())) {
                 cmd = get();
             }
@@ -320,6 +322,10 @@ struct PathParser {
                 return result;
             }
             skipCommaWs();
+            if (pos == startPos) {
+                result.unsupportedCommand = peek();
+                return result;
+            }
         }
         return result;
     }
@@ -357,12 +363,13 @@ struct PathParser {
             return std::nullopt;
         }
         const char* begin = text.data() + pos;
-        char* end = nullptr;
-        double value = std::strtod(begin, &end);
-        if (end == begin) {
+        const char* end = text.data() + text.size();
+        double value = 0.0;
+        const auto res = std::from_chars(begin, end, value);
+        if (res.ec != std::errc{} || res.ptr == begin || !std::isfinite(value)) {
             return std::nullopt;
         }
-        pos += static_cast<size_t>(end - begin);
+        pos = static_cast<size_t>(res.ptr - text.data());
         skipCommaWs();
         return value;
     }
@@ -545,13 +552,20 @@ bool needsFontPattern(uint32_t codepoint, DrcsPatternMap* patterns) {
 }
 
 void appendCaptionTextStateReset(std::string& output) {
+    // Restore default caption designation: G0=Kanji(0x42), G1=Alphanumeric(0x4A),
+    // G2=Hiragana(0x30), GL=G0(LS0), GR=G2(LS2R).
     output.push_back(static_cast<char>(B24ControlSet::ESC));
     output.push_back(static_cast<char>(0x24));
-    output.push_back(static_cast<char>(0x39));
+    output.push_back(static_cast<char>(0x42));
+    output.push_back(static_cast<char>(B24ControlSet::ESC));
+    output.push_back(static_cast<char>(0x29));
+    output.push_back(static_cast<char>(0x4A));
     output.push_back(static_cast<char>(B24ControlSet::ESC));
     output.push_back(static_cast<char>(0x2A));
     output.push_back(static_cast<char>(0x30));
     output.push_back(static_cast<char>(B24ControlSet::LS0));
+    output.push_back(static_cast<char>(B24ControlSet::ESC));
+    output.push_back(static_cast<char>(0x7D));
 }
 
 } // namespace

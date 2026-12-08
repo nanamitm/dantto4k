@@ -294,6 +294,7 @@ private:
         if (const auto error = parse_style_properties(node, paragraph.style, StyleScope::Content)) {
             return error;
         }
+        resolve_flashing(paragraph.style);
 
         // Text and <br/> may sit directly inside <p>, not only inside a <span>.
         // Only spans carry content, so such a run goes into an anonymous span -
@@ -377,6 +378,7 @@ private:
         if (const auto error = parse_style_properties(node, span.style, StyleScope::Content)) {
             return error;
         }
+        resolve_flashing(span.style);
 
         if (parent) {
             span.enclosing = parent->enclosing;
@@ -707,8 +709,14 @@ private:
             else if (attr_name == "arib-tt:animation") {
                 // "<name> <duration> <timing-function> <delay> <count> <direction>"
                 const auto tokens = split_by_whitespace(attr_value);
-                if (!tokens.empty() && tokens[0] != "none") {
-                    output.animation = std::string(tokens[0]);
+                if (!tokens.empty()) {
+                    if (tokens[0] == "none") {
+                        output.animation.reset();
+                        output.flashing = false;
+                    }
+                    else {
+                        output.animation = std::string(tokens[0]);
+                    }
                 }
             }
         }
