@@ -43,6 +43,7 @@ bool B24SubtitleConverter::convert(const std::string& input, std::list<B24Subtit
         if (converted.drcs.size()) {
             captionStatementData.dataUnits.push_back({ std::move(converted.drcs), B24::DataUnitParameter::DRCS1Byte });
         }
+        const bool isClearOnly = converted.clear && converted.data.empty();
         if (converted.data.size()) {
             captionStatementData.dataUnits.push_back(std::move(converted.data));
         }
@@ -53,14 +54,16 @@ bool B24SubtitleConverter::convert(const std::string& input, std::list<B24Subtit
         std::vector<uint8_t> packedPesData;
         B24::PESData pesData(dataGroup);
         pesData.SetPESType(pesType);
-        pesData.pack(packedPesData);
+        if (!pesData.pack(packedPesData)) {
+            continue;
+        }
 
         output.push_back({
             packedPesData,
             converted.begin
                 ? std::optional<uint64_t>{static_cast<uint64_t>(converted.begin->count())}
                 : std::nullopt,
-            converted.clear && converted.data.empty(),
+            isClearOnly,
         });
     }
 
