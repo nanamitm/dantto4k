@@ -37,8 +37,11 @@ uint32_t AcasCard::getA0AuthKcl(sha256_t& output) {
     }
 
     auto a0data = response.getData();
+    if (a0data.size() < 0x0e + 32) {
+        return SCARD_F_INTERNAL_ERROR;
+    }
     std::vector<uint8_t> a0response(a0data.begin() + 0x06, a0data.begin() + 0x06 + 0x08);
-    std::vector<uint8_t> a0hash(a0data.begin() + 0x0e, a0data.end());
+    std::vector<uint8_t> a0hash(a0data.begin() + 0x0e, a0data.begin() + 0x0e + 32);
 
     std::vector<uint8_t> plainKcl;
     plainKcl.insert(plainKcl.end(), std::begin(masterKey), std::end(masterKey));
@@ -63,6 +66,9 @@ uint32_t AcasCard::getA0AuthKcl(sha256_t& output) {
 }
 
 bool AcasCard::ecm(const std::vector<uint8_t>& ecm, DecryptionKey& output) {
+    if (ecm.size() < 0x04 + 0x17 || ecm.size() > 255) {
+        return false;
+    }
     ApduResponse response;
     sha256_t kcl;
     uint32_t retryCount = 0;
@@ -82,8 +88,13 @@ bool AcasCard::ecm(const std::vector<uint8_t>& ecm, DecryptionKey& output) {
 
             uint32_t result = smartCard->reconnect();
             if (result != SCARD_S_SUCCESS) {
-                ++retryReconnectCount;
-                goto retryReconnect;
+                if (result == SCARD_E_INVALID_HANDLE) {
+                    cardReset = false;
+                }
+                else {
+                    ++retryReconnectCount;
+                    goto retryReconnect;
+                }
             }
             cardReset = false;
         }
@@ -134,7 +145,10 @@ bool AcasCard::ecm(const std::vector<uint8_t>& ecm, DecryptionKey& output) {
             }
 
             auto ecmData = response.getData();
-            std::vector<uint8_t> ecmResponse(ecmData.begin() + 0x06, ecmData.end());
+            if (ecmData.size() < 0x06 + 0x20) {
+                return false;
+            }
+            std::vector<uint8_t> ecmResponse(ecmData.begin() + 0x06, ecmData.begin() + 0x06 + 0x20);
             std::vector<uint8_t> ecmInit(ecm.begin() + 0x04, ecm.begin() + 0x04 + 0x17);
 
             std::vector<uint8_t> plainData;
@@ -190,9 +204,11 @@ AcasCard::EmmResult AcasCard::emm(const std::vector<uint8_t>& message) {
                 casModuleId.reset();
                 const auto result = smartCard->reconnect();
                 if (result != SCARD_S_SUCCESS) {
-                    std::ostringstream reason;
-                    reason << "reconnect returned PC/SC 0x" << std::hex << result;
-                    return fail(reason.str());
+                    if (result != SCARD_E_INVALID_HANDLE) {
+                        std::ostringstream reason;
+                        reason << "reconnect returned PC/SC 0x" << std::hex << result;
+                        return fail(reason.str());
+                    }
                 }
                 cardReset = false;
             }

@@ -13,12 +13,20 @@ AcasHandler::AcasHandler(bool enableEmm) : enableEmm(enableEmm) {
 }
 
 AcasHandler::~AcasHandler() {
+#ifdef WIN32
+    if (g_processTerminating.load(std::memory_order_relaxed)) {
+        if (workerThread.joinable()) {
+            workerThread.detach();
+        }
+        return;
+    }
+#endif
     {
         std::lock_guard<std::mutex> lock(queueMutex);
         running = false;
     }
 
-    queueCv.notify_one();
+    queueCv.notify_all();
     if (workerThread.joinable()) {
         workerThread.join();
     }
@@ -40,7 +48,7 @@ bool AcasHandler::onEcm(const std::vector<uint8_t>& ecm) {
         // next ECM is processed, so decryption must not stall on card I/O.
         ecmReady = true;
     }
-    queueCv.notify_one();
+    queueCv.notify_all();
 
     return true;
 }
@@ -106,7 +114,7 @@ bool AcasHandler::onEmm(const std::vector<uint8_t>& emm) {
         }
         emmQueue.push_back({generation, emm});
     }
-    queueCv.notify_one();
+    queueCv.notify_all();
     return true;
 }
 
@@ -133,6 +141,8 @@ void AcasHandler::clear() {
 }
 
 void AcasHandler::setSmartCard(std::unique_ptr<ISmartCard> sc) {
+    std::unique_lock<std::mutex> lock(queueMutex);
+    queueCv.wait(lock, [&]() { return !workerBusy && !activeEmm.has_value(); });
     acasCard->setSmartCard(std::move(sc));
 }
 

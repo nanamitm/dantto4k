@@ -167,9 +167,11 @@ std::vector<std::string> LocalSmartCard::getReaders() const {
 
     std::vector<std::string> readers;
     const char* reader = readersBuffer.data();
-    while (*reader != '\0') {
-        readers.emplace_back(reader);
-        reader += strlen(reader) + 1;
+    const char* end = readersBuffer.data() + readersBuffer.size();
+    while (reader < end && *reader != '\0') {
+        const size_t len = strnlen(reader, static_cast<size_t>(end - reader));
+        readers.emplace_back(reader, len);
+        reader += len + 1;
     }
 
     return readers;
@@ -231,7 +233,8 @@ void LocalSmartCard::connect() {
 }
 
 uint32_t LocalSmartCard::transmit(const std::vector<uint8_t>& message, ApduResponse& response) {
-    DWORD recvLength = 256;
+    constexpr DWORD kRecvBufSize = 264;
+    DWORD recvLength = kRecvBufSize;
     std::vector<uint8_t> recvBuffer(recvLength);
     int retryCount = 0;
 
@@ -246,7 +249,7 @@ uint32_t LocalSmartCard::transmit(const std::vector<uint8_t>& message, ApduRespo
         }
 
         retryCount++;
-        recvLength = 256;
+        recvLength = kRecvBufSize;
 
 #ifdef WIN32
         result = pSCardTransmit(hCard, SCARD_PCI_T1, message.data(), static_cast<uint32_t>(message.size()), nullptr, recvBuffer.data(), &recvLength);
@@ -300,7 +303,7 @@ uint32_t LocalSmartCard::reconnect() {
         LONG result = pSCardReconnect(
             hCard,
             SCARD_SHARE_SHARED,
-            SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
+            SCARD_PROTOCOL_T1,
             SCARD_RESET_CARD,
             &dwActiveProtocol
         );
@@ -308,7 +311,7 @@ uint32_t LocalSmartCard::reconnect() {
         LONG result = SCardReconnect(
             hCard,
             SCARD_SHARE_SHARED,
-            SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
+            SCARD_PROTOCOL_T1,
             SCARD_RESET_CARD,
             &dwActiveProtocol
         );
@@ -354,6 +357,20 @@ bool RemoteSmartCard::init() {
 }
 
 RemoteSmartCard::~RemoteSmartCard() {
+#ifdef WIN32
+    if (g_processTerminating.load(std::memory_order_relaxed)) {
+        return;
+    }
+#endif
+    try {
+        disconnect();
+        if (hContext != 0) {
+            client->scardReleaseContext(hContext);
+            hContext = 0;
+        }
+    }
+    catch (...) {
+    }
     client->close();
 }
 
@@ -403,9 +420,11 @@ std::vector<std::string> RemoteSmartCard::getReaders() const {
 
     std::vector<std::string> readers;
     const char* reader = readersBuffer.data();
-    while (*reader != '\0') {
-        readers.emplace_back(reader);
-        reader += strlen(reader) + 1;
+    const char* end = readersBuffer.data() + readersBuffer.size();
+    while (reader < end && *reader != '\0') {
+        const size_t len = strnlen(reader, static_cast<size_t>(end - reader));
+        readers.emplace_back(reader, len);
+        reader += len + 1;
     }
 
     return readers;
@@ -453,6 +472,11 @@ void RemoteSmartCard::connect() {
 
     result = client->scardConnect(hContext, readerName.c_str(), SCARD_SHARE_SHARED, SCARD_PROTOCOL_T1, &hCard, &dwActiveProtocol);
     if (result != SCARD_S_SUCCESS) {
+        if (result == SCARD_E_INVALID_HANDLE || result == SCARD_F_INTERNAL_ERROR) {
+            hContext = 0;
+            hCard = 0;
+        }
+
         std::this_thread::sleep_for(std::chrono::seconds(1));
 
         if (result == SCARD_E_NO_SMARTCARD) {
@@ -467,20 +491,27 @@ void RemoteSmartCard::connect() {
 
 uint32_t RemoteSmartCard::reconnect() {
     if (hCard != 0) {
-        return client->scardReconnect(
+        LONG result = client->scardReconnect(
             hCard,
             SCARD_SHARE_SHARED,
-            SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
+            SCARD_PROTOCOL_T1,
             SCARD_RESET_CARD,
             &dwActiveProtocol
         );
+        if (result == SCARD_E_INVALID_HANDLE || result == SCARD_F_INTERNAL_ERROR) {
+            hCard = 0;
+            hContext = 0;
+            return SCARD_E_INVALID_HANDLE;
+        }
+        return result;
     }
 
     return SCARD_E_INVALID_HANDLE;
 }
 
 uint32_t RemoteSmartCard::transmit(const std::vector<uint8_t>& message, ApduResponse& response) {
-    DWORD recvLength = 256;
+    constexpr DWORD kRecvBufSize = 264;
+    DWORD recvLength = kRecvBufSize;
     std::vector<uint8_t> recvBuffer(recvLength);
     int retryCount = 0;
 
@@ -496,12 +527,16 @@ uint32_t RemoteSmartCard::transmit(const std::vector<uint8_t>& message, ApduResp
         }
 
         retryCount++;
-        recvLength = 256;
+        recvLength = kRecvBufSize;
         result = client->scardTransmit(hCard, SCARD_PCI_T1, message.data(), static_cast<uint32_t>(message.size()), nullptr, recvBuffer.data(), &recvLength);
     }
 
     if (result != SCARD_S_SUCCESS) {
         return result;
+    }
+
+    if (recvLength > recvBuffer.size()) {
+        throw std::runtime_error("scardTransmit: response exceeds buffer");
     }
 
     recvBuffer.resize(recvLength);
