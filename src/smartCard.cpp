@@ -3,11 +3,6 @@
 #include <sstream>
 #include "config.h"
 
-#ifdef WIN32
-std::atomic<bool> g_processDetaching{false};
-std::atomic<bool> g_processTerminating{false};
-#endif
-
 bool LocalSmartCard::init() {
 #ifdef WIN32
     LONG result = pSCardEstablishContext(SCARD_SCOPE_USER, nullptr, nullptr, &hContext);
