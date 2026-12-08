@@ -57,13 +57,26 @@ struct DescriptorConverter<MmtTlv::MhShortEventDescriptor> {
             + 1 // text_length
             + textBlock.size(); // text
 
-        // cut the text if the descriptor length is exceeded
+        // cut the text if the descriptor length is exceeded (at UTF-8 codepoint boundary before ARIB encoding)
         if (descriptorLength > 257) {
-            if (descriptorLength - textBlock.size() > 257) {
+            const size_t fixedLength = descriptorLength - textBlock.size();
+            if (fixedLength > 257) {
                 return std::nullopt;
             }
 
-            textBlock.resize(257 - (descriptorLength - textBlock.size()));
+            const size_t maxTextBytes = 257 - fixedLength;
+            std::string truncatedUtf8 = mmtDescriptor.text;
+            while (!truncatedUtf8.empty() && textBlock.size() > maxTextBytes) {
+                size_t pos = truncatedUtf8.size() - 1;
+                while (pos > 0 && (static_cast<unsigned char>(truncatedUtf8[pos]) & 0xC0) == 0x80) {
+                    --pos;
+                }
+                truncatedUtf8.resize(pos);
+                textBlock = arib::text::encode(truncatedUtf8);
+            }
+            if (textBlock.size() > maxTextBytes) {
+                textBlock.clear();
+            }
 
             descriptorLength = 1 // descriptor_tag
                 + 1 // descriptor_length
@@ -199,8 +212,7 @@ struct DescriptorConverter<MmtTlv::MhAudioComponentDescriptor> {
         tsDescriptor.sampling_rate = mmtDescriptor.samplingRate;
         tsDescriptor.ISO_639_language_code = ts::UString::FromUTF8(mmtDescriptor.language1);
 
-        std::string textBlock = arib::text::encode(mmtDescriptor.text);
-        tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+        tsDescriptor.text = ts::UString::FromUTF8(mmtDescriptor.text);
         return tsDescriptor;
     }
 };
@@ -211,10 +223,9 @@ struct DescriptorConverter<MmtTlv::VideoComponentDescriptor> {
         ts::ComponentDescriptor tsDescriptor;
         tsDescriptor.stream_content = 1; // video
         tsDescriptor.component_type = convertVideoComponentType(mmtDescriptor.videoResolution, mmtDescriptor.videoAspectRatio);
+        tsDescriptor.component_tag = static_cast<uint8_t>(mmtDescriptor.componentTag);
         tsDescriptor.language_code = ts::UString::FromUTF8(mmtDescriptor.language);
-
-        std::string textBlock = arib::text::encode(mmtDescriptor.text);
-        tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+        tsDescriptor.text = ts::UString::FromUTF8(mmtDescriptor.text);
         return tsDescriptor;
     }
 };
@@ -305,15 +316,13 @@ struct DescriptorConverter<MmtTlv::MhSeriesDescriptor> {
                 tsDescriptor.expire_date = ts::Time(tm.tm_year, tm.tm_mon, tm.tm_mday, 0, 0);
             }
             catch (const ts::Time::TimeError&) {
-                return {};
+                tsDescriptor.expire_date.reset();
             }
         }
 
         tsDescriptor.episode_number = mmtDescriptor.episodeNumber;
         tsDescriptor.last_episode_number = mmtDescriptor.lastEpisodeNumber;
-
-        std::string seriesNameBlock = arib::text::encode(mmtDescriptor.seriesNameChar);
-        tsDescriptor.series_name = ts::UString::FromUTF8(reinterpret_cast<const char*>(seriesNameBlock.data()), seriesNameBlock.size());
+        tsDescriptor.series_name = ts::UString::FromUTF8(mmtDescriptor.seriesNameChar);
 
         return tsDescriptor;
     }
@@ -353,8 +362,7 @@ struct DescriptorConverter<MmtTlv::MultimediaServiceInformationDescriptor> {
         if (mmtDescriptor.dataComponentId == 0x0020) {
             tsDescriptor.ISO_639_language_code = ts::UString::FromUTF8(mmtDescriptor.language);
 
-            std::string textBlock = arib::text::encode(mmtDescriptor.text);
-            tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+            tsDescriptor.text = ts::UString::FromUTF8(mmtDescriptor.text);
         }
 
         tsDescriptor.selector_bytes.resize(mmtDescriptor.selectorByte.size());
@@ -417,8 +425,7 @@ struct DescriptorConverter<MmtTlv::MhLogoTransmissionDescriptor> {
             tsDescriptor.logo_id = mmtDescriptor.logoId;
         }
         else if (mmtDescriptor.logoTransmissionType == 0x03) {
-            std::string logoCharBlock = arib::text::encode(mmtDescriptor.logoChar);
-            tsDescriptor.logo_char = ts::UString::FromUTF8(reinterpret_cast<const char*>(logoCharBlock.data()), logoCharBlock.size());
+            tsDescriptor.logo_char = ts::UString::FromUTF8(mmtDescriptor.logoChar);
         }
         return tsDescriptor;
     }

@@ -61,6 +61,20 @@ void subtitleDebugLog(const std::string& line) {
 
 namespace {
 
+uint64_t applyPtsOffset(uint64_t raw90k, int64_t offset90k) {
+    if (offset90k > 0) {
+        const uint64_t uoff = static_cast<uint64_t>(offset90k);
+        return raw90k > uoff ? raw90k - uoff : 0;
+    }
+    if (offset90k < 0) {
+        const uint64_t add = (offset90k == INT64_MIN)
+            ? (static_cast<uint64_t>(INT64_MAX) + 1ULL)
+            : static_cast<uint64_t>(-offset90k);
+        return raw90k + add;
+    }
+    return raw90k;
+}
+
 // Captions waiting for their DRCS glyphs are held in mapPendingSubtitleTtml.
 // The glyph resource may never arrive - tuning in mid-broadcast, or a resource
 // riding an asset the demuxer drops - and nothing else drains the queue before
@@ -376,9 +390,6 @@ void RemuxerHandler::forwardCaptionToApplication(const MmtTlv::MmtStream& mmtStr
         if (!base && clockPts != 0) {
             base = clockPts;
         }
-        if (base && ptsOffset90k != 0) {
-            base = *base > static_cast<uint64_t>(ptsOffset90k) ? *base - ptsOffset90k : 0;
-        }
         pts = base;
     }
     MmtTlv::AppDataTransport::Caption caption;
@@ -413,7 +424,7 @@ std::optional<uint64_t> RemuxerHandler::subtitleBasePts(
         return std::nullopt;
     }
 
-    return static_cast<uint64_t>(pts);
+    return applyPtsOffset(static_cast<uint64_t>(pts), ptsOffset90k);
 }
 
 void RemuxerHandler::onPacketDrop(uint16_t packetId, const MmtTlv::MmtStream* mmtStream) {
@@ -517,13 +528,29 @@ void RemuxerHandler::writeStream(const MmtTlv::MmtStream& mmtStream, const MmtTl
         uint64_t tsPts = MmtTlv::NOPTS_VALUE;
         uint64_t tsDts = MmtTlv::NOPTS_VALUE;
 
-        if ((mfuData.pts != MmtTlv::NOPTS_VALUE && mfuData.dts != MmtTlv::NOPTS_VALUE) && timeBase.den > 0) {
-            tsPts = av_rescale_q(mfuData.pts, timeBase, tsTimeBase);
-            tsDts = av_rescale_q(mfuData.dts, timeBase, tsTimeBase);
-            if (ptsOffset90k != 0) {
-                tsPts = tsPts > static_cast<uint64_t>(ptsOffset90k) ? tsPts - ptsOffset90k : 0;
-                tsDts = tsDts > static_cast<uint64_t>(ptsOffset90k) ? tsDts - ptsOffset90k : 0;
+        if (!pendingData.empty()) {
+            size_t flushOffset = 0;
+            while (flushOffset < pendingData.size()) {
+                ts::TSPacket packet;
+                packet.init(pid, cc & 0xF, 0);
+                ++cc;
+                const size_t payloadSize = static_cast<size_t>(188 - packet.getHeaderSize());
+                const size_t chunkSize = std::min(payloadSize, pendingData.size() - flushOffset);
+                packet.setPayloadSize(chunkSize);
+                auto source_view = std::span{ pendingData }.subspan(flushOffset, chunkSize);
+                auto dest_view = std::span{ packet.b }.subspan(packet.getHeaderSize(), chunkSize);
+                std::ranges::copy(source_view, dest_view.begin());
+                flushOffset += chunkSize;
+                if (outputCallback) {
+                    outputCallback(packet.b, packet.getHeaderSize() + packet.getPayloadSize());
+                }
             }
+            pendingData.clear();
+        }
+
+        if ((mfuData.pts != MmtTlv::NOPTS_VALUE && mfuData.dts != MmtTlv::NOPTS_VALUE) && timeBase.den > 0) {
+            tsPts = applyPtsOffset(av_rescale_q(mfuData.pts, timeBase, tsTimeBase), ptsOffset90k);
+            tsDts = applyPtsOffset(av_rescale_q(mfuData.dts, timeBase, tsTimeBase), ptsOffset90k);
         }
 
         if (mmtStream.getAssetType() == MmtTlv::AssetType::hev1 && tsDts != MmtTlv::NOPTS_VALUE) {
@@ -537,7 +564,16 @@ void RemuxerHandler::writeStream(const MmtTlv::MmtStream& mmtStream, const MmtTl
         if (mfuData.isFirstFragment && mfuData.isLastFragment) {
             pes.setPayloadLength(streamData.size());
         }
-        pes.setStreamId(componentTagToStreamId(mmtStream.getComponentTag()));
+        uint8_t streamId = componentTagToStreamId(mmtStream.getComponentTag());
+        if (streamId == 0xBD) {
+            if (mmtStream.getAssetType() == MmtTlv::AssetType::hev1) {
+                streamId = 0xE0;
+            }
+            else if (mmtStream.getAssetType() == MmtTlv::AssetType::mp4a) {
+                streamId = 0xC0;
+            }
+        }
+        pes.setStreamId(streamId);
         if (mmtStream.getAssetType() == MmtTlv::AssetType::hev1 ||
             mmtStream.getAssetType() == MmtTlv::AssetType::mp4a) {
             pes.setDataAlignmentIndicator(true);
@@ -611,6 +647,9 @@ void RemuxerHandler::writeStream(const MmtTlv::MmtStream& mmtStream, const MmtTl
             pendingData.erase(pendingData.begin(), pendingData.begin() + offset);
         }
     }
+    if (mfuData.isLastFragment && pendingData.empty()) {
+        state = PesState::Init;
+    }
 }
 
 void RemuxerHandler::writePcr(uint64_t pcrBase90k) {
@@ -620,7 +659,7 @@ void RemuxerHandler::writePcr(uint64_t pcrBase90k) {
     // Keep PCR sparse but regular enough for DirectShow splitters. PCR is only
     // written when a clock source arrives, at least once per frame, so waiting
     // 50 ms stays within the 100 ms limit of ISO/IEC 13818-1 at broadcast frame rates.
-    if (lastWrittenPcr != 0 && pcrBase90k < lastWrittenPcr + 90 * 50) {
+    if (lastWrittenPcr != 0 && pcrBase90k >= lastWrittenPcr && pcrBase90k < lastWrittenPcr + 90 * 50) {
         return;
     }
 
@@ -647,10 +686,6 @@ void RemuxerHandler::writeSubtitle(const MmtTlv::MmtStream& mmtStream, const B24
     const bool synchronized = mmtStream.isClosedCaption();
     if (!synchronized && !mmtStream.isSuperimposition()) {
         return;
-    }
-
-    if (pts && ptsOffset90k != 0) {
-        pts = *pts > static_cast<uint64_t>(ptsOffset90k) ? *pts - ptsOffset90k : 0;
     }
 
     subtitleDebugLog("writeSubtitle: tag=" + std::to_string(mmtStream.getComponentTag()) +
@@ -728,11 +763,11 @@ void RemuxerHandler::writeSubtitle(const MmtTlv::MmtStream& mmtStream, const B24
 
 void RemuxerHandler::writeCaptionManagementData(uint64_t pts) {
     // Write CaptionManagementData every 0.5 seconds
-    if (lastCaptionManagementDataPts + 90 * 500 > pts) {
+    if (lastCaptionManagementDataPts != 0 && pts >= lastCaptionManagementDataPts && lastCaptionManagementDataPts + 90 * 500 > pts) {
         return;
     }
 
-    if (lastCaptionManagementDataPts == 0) {
+    if (lastCaptionManagementDataPts == 0 || pts < lastCaptionManagementDataPts) {
         lastCaptionManagementDataPts = pts;
     }
     else {
@@ -917,8 +952,10 @@ void RemuxerHandler::onMhBit(const MmtTlv::MhBit& mhBit) {
     ts::OneShotPacketizer packetizer(duck, ts::PID_BIT);
     for (size_t i = 0; i < table.sectionCount(); i++) {
         const ts::SectionPtr& section = table.sectionAt(i);
-        section->setSectionNumber(mhBit.sectionNumber);
-        section->setLastSectionNumber(mhBit.lastSectionNumber);
+        if (table.sectionCount() == 1) {
+            section->setSectionNumber(mhBit.sectionNumber);
+            section->setLastSectionNumber(mhBit.lastSectionNumber);
+        }
 
         packetizer.addSection(section);
         ts::TSPacketVector packets;
@@ -1165,8 +1202,10 @@ void RemuxerHandler::onMhSdtActual(const MmtTlv::MhSdt& mhSdt) {
     ts::OneShotPacketizer packetizer(duck, ts::PID_SDT);
     for (size_t i = 0; i < table.sectionCount(); i++) {
         const ts::SectionPtr& section = table.sectionAt(i);
-        section.get()->setSectionNumber(mhSdt.sectionNumber);
-        section.get()->setLastSectionNumber(mhSdt.lastSectionNumber);
+        if (table.sectionCount() == 1) {
+            section.get()->setSectionNumber(mhSdt.sectionNumber);
+            section.get()->setLastSectionNumber(mhSdt.lastSectionNumber);
+        }
 
         packetizer.addSection(section);
         ts::TSPacketVector packets;
@@ -1478,8 +1517,10 @@ void RemuxerHandler::onMhCdt(const MmtTlv::MhCdt& mhCdt) {
 
     for (size_t i = 0; i < table.sectionCount(); i++) {
         const ts::SectionPtr& section = table.sectionAt(i);
-        section.get()->setSectionNumber(mhCdt.sectionNumber);
-        section.get()->setLastSectionNumber(mhCdt.lastSectionNumber);
+        if (table.sectionCount() == 1) {
+            section.get()->setSectionNumber(mhCdt.sectionNumber);
+            section.get()->setLastSectionNumber(mhCdt.lastSectionNumber);
+        }
         packetizer.addSection(section);
 
         ts::TSPacketVector packets;
@@ -1545,8 +1586,10 @@ void RemuxerHandler::onNit(const MmtTlv::Nit& nit) {
 
     for (size_t i = 0; i < table.sectionCount(); i++) {
         const ts::SectionPtr& section = table.sectionAt(i);
-        section->setSectionNumber(nit.sectionNumber);
-        section->setLastSectionNumber(nit.lastSectionNumber);
+        if (table.sectionCount() == 1) {
+            section->setSectionNumber(nit.sectionNumber);
+            section->setLastSectionNumber(nit.lastSectionNumber);
+        }
         packetizer.addSection(section);
 
         ts::TSPacketVector packets;
@@ -1563,10 +1606,15 @@ void RemuxerHandler::onNit(const MmtTlv::Nit& nit) {
 }
 
 void RemuxerHandler::onNtp(const MmtTlv::NTPv4& ntp) {
-    writePcr(ntp.transmit_timestamp.toPcrValue() / 300);
+    const int64_t rawPcr = ntp.transmit_timestamp.toPcrValue();
+    if (rawPcr >= 0) {
+        writePcr(applyPtsOffset(static_cast<uint64_t>(rawPcr) / 300, ptsOffset90k));
+    }
 
-    const auto pts = static_cast<uint64_t>(ntp.transmit_timestamp.toPtsValue());
-    writeCaptionManagementData(pts);
+    const int64_t rawPts = ntp.transmit_timestamp.toPtsValue();
+    if (rawPts >= 0) {
+        writeCaptionManagementData(applyPtsOffset(static_cast<uint64_t>(rawPts), ptsOffset90k));
+    }
 }
 
 void RemuxerHandler::printConversionReport(std::ostream& out) const {

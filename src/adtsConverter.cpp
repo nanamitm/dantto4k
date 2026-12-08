@@ -48,6 +48,9 @@ bool ADTSConverter::convert(const uint8_t* input, size_t size, std::vector<uint8
     } while (tmp == 255);
 
     int frameLength = slotLength + 7;
+    if (frameLength > 8191) {
+        return false;
+    }
     int bufferFullness = 0x7FF;
 
     if (static_cast<size_t>(i) + slotLength + 1 > size) {
@@ -141,7 +144,7 @@ bool ADTSConverter::unpackAudioSpecificConfig(uint8_t* input, size_t size) {
     }
 
     audioObjectType = (input[2] & 0b11111000) >> 3;
-    if (audioObjectType == 28) {
+    if (audioObjectType < 1 || audioObjectType > 4) {
         return false;
     }
 
@@ -151,6 +154,9 @@ bool ADTSConverter::unpackAudioSpecificConfig(uint8_t* input, size_t size) {
     }
 
     channelConfiguration = (input[3] & 0b01111000) >> 3;
+    if (channelConfiguration > 7) {
+        return false;
+    }
 
     bool framelenFlag = (input[3] & 0b00000100) >> 2;
     bool dependsOnCoder = (input[3] & 0b00000010) >> 1;
