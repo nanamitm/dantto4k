@@ -842,6 +842,7 @@ int verifyTsFile(const std::string& path) {
         return 2;
     }
 
+    verifier.finish();
     verifier.print(std::cout);
     return verifier.countProblems() == 0 ? 0 : 1;
 }
@@ -1209,6 +1210,7 @@ int main(int argc, char* argv[]) {
         demuxer.printStatistics();
         handler.printConversionReport(std::cerr);
         std::cerr << "Output:\n";
+        outputVerifier.finish();
         outputVerifier.print(std::cerr);
     }
     else if (!args.noStats) {

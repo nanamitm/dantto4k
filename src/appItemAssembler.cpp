@@ -55,6 +55,12 @@ std::optional<AppItemAssembler::Item> AppItemAssembler::push(const MmtStream& mm
             static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v) };
         item.data.insert(item.data.end(), bytes, bytes + 4);
     }
+    constexpr size_t kMaxItemSize = 16 * 1024 * 1024;
+    if (mfuData.data.size() > kMaxItemSize || item.data.size() > kMaxItemSize - mfuData.data.size()) {
+        abandonedItemCount++;
+        pendingByPacketId.erase(pending);
+        return std::nullopt;
+    }
     item.data.insert(item.data.end(), mfuData.data.begin(), mfuData.data.end());
 
     if (mpu.fragmentationIndicator != FragmentationIndicator::LastFragment) {
