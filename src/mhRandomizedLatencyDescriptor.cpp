@@ -17,7 +17,7 @@ bool MhRandomizedLatencyDescriptor::unpack(Common::ReadStream& stream) {
         randomizationEndTimeFlag = (uint8 & 0b10000000) >> 7;
         reserved = uint8 & 0b01111111;
         if (randomizationEndTimeFlag) {
-            randomizationEndTime = nstream.getBe64U();
+            randomizationEndTime = (static_cast<uint64_t>(nstream.getBe32U()) << 8) | static_cast<uint64_t>(nstream.get8U());
         }
 
         stream.skip(descriptorLength);

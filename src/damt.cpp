@@ -42,7 +42,7 @@ bool Damt::Mpu::unpack(Common::ReadStream& stream) {
             indexItemId = stream.getBe32U();
         }
 
-        uint16_t numOfItems = stream.getBe16U();
+        numOfItems = stream.getBe16U();
         for (int i = 0; i < numOfItems; i++) {
             Item item;
             if (!item.unpack(stream, indexItemFlag)) {

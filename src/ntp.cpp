@@ -3,8 +3,8 @@
 bool MmtTlv::NTPv4::unpack(Common::ReadStream& stream) {
 	try {
 		uint8_t uint8 = stream.get8U();
-		leap_indicator = uint8 & 0b11000000;
-		version_number = uint8 & 0b00111000;
+		leap_indicator = (uint8 & 0b11000000) >> 6;
+		version_number = (uint8 & 0b00111000) >> 3;
 		mode = uint8 & 0b00000111;
 
 		stratum = stream.get8U();

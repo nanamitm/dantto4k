@@ -12,18 +12,16 @@ bool MhApplicationDescriptor::unpack(Common::ReadStream& stream)
         Common::ReadStream nstream(stream, descriptorLength);
 
         applicationProfilesLength = nstream.get8U();
-        if (applicationProfilesLength > nstream.leftBytes()) {
-            return false;
-        }
-        const size_t profilesEnd = nstream.leftBytes() - applicationProfilesLength;
-        while (nstream.leftBytes() > profilesEnd) {
+        Common::ReadStream profilesStream(nstream, applicationProfilesLength);
+        while (!profilesStream.isEof()) {
             ApplicationProfile applicationProfile;
-            if (!applicationProfile.unpack(nstream)) {
+            if (!applicationProfile.unpack(profilesStream)) {
                 return false;
             }
 
             applicationProfiles.push_back(applicationProfile);
         }
+        nstream.skip(applicationProfilesLength);
 
         uint8_t uint8 = nstream.get8U();
         
