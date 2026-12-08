@@ -1,4 +1,5 @@
 #include "mmtSplice.h"
+#include <algorithm>
 
 #include "mmtFragment.h"
 #include "tlv.h"
