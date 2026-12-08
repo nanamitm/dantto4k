@@ -38,6 +38,9 @@ CharLookupTable buildCharLookupTable() {
             for (uint8_t col = 0; col < 94; col++) {
                 const uint8_t actualRow = charset->rowIndex ? charset->rowIndex[row] : row;
                 char32_t c = charset->rows[actualRow][col];
+                if (c == 0) {
+                    continue;
+                }
 
                 CharLookupResult result = {
                     charset,
@@ -250,6 +253,21 @@ public:
         return encodeImpl(std::u8string(input));
     }
 
+    static char32_t normalizeForLookup(char32_t ch) {
+        for (size_t i = 0; fullwidthChars[i] != 0; ++i) {
+            if (fullwidthChars[i] == ch) {
+                return halfwidthChars[i];
+            }
+        }
+        if (ch == U'\\') {
+            return U'\uFF3C';
+        }
+        if (ch == U'~') {
+            return U'\u301C';
+        }
+        return ch;
+    }
+
 private:
     static constexpr uint8_t APR = 0x0D;
     static constexpr uint8_t LS1 = 0x0E;
@@ -277,7 +295,7 @@ private:
         0xFF51, 0xFF52, 0xFF53, 0xFF54, 0xFF55, 0xFF56, 0xFF57, 0xFF58,
         0xFF59, 0xFF5A, 0xFF5B, 0xFF5C, 0xFF5D, 0xFFE3, 0,
     };
-    static inline const char32_t halfwidthChars[] = U"!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+    static inline const char32_t halfwidthChars[] = U"!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\u00A5]^_`abcdefghijklmnopqrstuvwxyz{|}\u203E";
 
     
     struct State {
@@ -320,6 +338,12 @@ private:
             bool fullwidth = isFullwidth(c);
             if (fullwidth) {
                 c = toHalfwidth(c);
+            }
+            else if (c == U'\\') {
+                c = U'\uFF3C';
+            }
+            else if (c == U'~') {
+                c = U'\u301C';
             }
 
             if (c == '\0') {
@@ -522,7 +546,7 @@ private:
         else {
             state.output.push_back(0x24);
             if (graphicIndex >= 1 && graphicIndex <= 3) {
-                state.output.push_back(0x29 + graphicIndex);
+                state.output.push_back(0x28 + graphicIndex);
             }
             state.output.push_back(static_cast<uint8_t>(newCharsetCode));
         }
@@ -667,6 +691,10 @@ std::string encode(std::u8string_view input, EncodeMode mode) {
 }
 
 bool canEncodeCaption(char32_t codepoint) {
+    if (codepoint == U' ' || codepoint == U'\n') {
+        return true;
+    }
+    codepoint = detail::Encoder::normalizeForLookup(codepoint);
     return detail::findChar(codepoint, CharsetCode::None, CharsetCode::None,
                             EncodeMode::Caption).has_value();
 }

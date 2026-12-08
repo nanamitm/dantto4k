@@ -33,10 +33,13 @@ namespace B24 {
         }
 
         bool pack(std::vector<uint8_t>& output) {
+            size_t dataUnitSize = dataUnit.size();
+            if (dataUnitSize > 0xFFFFFF) {
+                return false;
+            }
             output.push_back(0x1F); // unitSeparator
             output.push_back(static_cast<uint8_t>(dataUnitParameter));
 
-            size_t dataUnitSize = dataUnit.size();
             output.push_back(static_cast<uint8_t>(dataUnitSize >> 16));
             output.push_back(static_cast<uint8_t>(dataUnitSize >> 8));
             output.push_back(static_cast<uint8_t>(dataUnitSize));
@@ -61,13 +64,13 @@ namespace B24 {
             this->stm = stm;
         }
         bool pack(std::vector<uint8_t>& output) {
-            output.push_back(tmd | 0b00111111); // TMD(2) | Reserved(6)
-            if (tmd == 0b10) {
+            output.push_back(static_cast<uint8_t>((tmd << 6) | 0b00111111)); // TMD(2) | Reserved(6)
+            if (tmd == 0b01 || tmd == 0b10) {
                 output.push_back(static_cast<uint8_t>(stm >> 28));
                 output.push_back(static_cast<uint8_t>(stm >> 20));
-                output.push_back(static_cast<uint8_t>(stm >> 16));
-                output.push_back(static_cast<uint8_t>(stm >> 8));
-                output.push_back(static_cast<uint8_t>((stm & 0b1111) | 0b1111));
+                output.push_back(static_cast<uint8_t>(stm >> 12));
+                output.push_back(static_cast<uint8_t>(stm >> 4));
+                output.push_back(static_cast<uint8_t>(((stm & 0x0F) << 4) | 0x0F));
             }
 
             std::vector<uint8_t> packedDataUnit;
@@ -116,13 +119,13 @@ namespace B24 {
         }
 
         bool pack(std::vector<uint8_t>& output) {
-            output.push_back(tmd | 0b00111111); // TMD(2) | Reserved(6)
+            output.push_back(static_cast<uint8_t>((tmd << 6) | 0b00111111)); // TMD(2) | Reserved(6)
             if (tmd == 0b10) {
                 output.push_back(static_cast<uint8_t>(otm >> 28));
                 output.push_back(static_cast<uint8_t>(otm >> 20));
-                output.push_back(static_cast<uint8_t>(otm >> 16));
-                output.push_back(static_cast<uint8_t>(otm >> 8));
-                output.push_back(static_cast<uint8_t>((otm & 0b1111) | 0b1111));
+                output.push_back(static_cast<uint8_t>(otm >> 12));
+                output.push_back(static_cast<uint8_t>(otm >> 4));
+                output.push_back(static_cast<uint8_t>(((otm & 0x0F) << 4) | 0x0F));
             }
             output.push_back(static_cast<uint8_t>(languages.size()));
 
@@ -182,6 +185,14 @@ namespace B24 {
         }
 
         bool pack(std::vector<uint8_t>& output) {
+            std::vector<uint8_t> packed;
+            bool ok = std::visit([&packed](auto&& arg) {
+                return arg.pack(packed);
+                }, groupData);
+            if (!ok || packed.size() > 0xFFFF) {
+                return false;
+            }
+
             uint8_t dataGroupId = 0;
             if (std::holds_alternative<CaptionManagementData>(groupData)) {
                 dataGroupId = groupIndex == 0 ? 0 : 0x20;
@@ -190,28 +201,24 @@ namespace B24 {
                 dataGroupId = groupIndex == 0 ? 0 + captionStatementIndex + 1 : 0x20 + captionStatementIndex + 1;
             }
 
+            const size_t start = output.size();
             output.push_back(dataGroupId << 2 | (dataGroupVersion & 0b00000011));
             output.push_back(dataGroupLinkNumber); // data_group_link_number(8)
             output.push_back(lastDataGroupLinkNumber); // last_data_group_link_number(8)
-
-            std::vector<uint8_t> packed;
-            std::visit([&packed](auto&& arg) {
-                arg.pack(packed);
-                }, groupData);
 
             size_t dataGroupSize = packed.size();
             output.push_back(static_cast<uint8_t>(dataGroupSize >> 8));
             output.push_back(static_cast<uint8_t>(dataGroupSize));
             output.insert(output.end(), packed.begin(), packed.end());
 
-            uint16_t crc = crc16_calc(0, output);
+            uint16_t crc = crc16_calc(0, output.data() + start, output.size() - start);
             output.push_back(static_cast<uint8_t>(crc >> 8));
             output.push_back(static_cast<uint8_t>(crc));
             return true;
         }
 
     private:
-        uint16_t crc16_calc(uint16_t crc, const std::vector<uint8_t>& buf) {
+        uint16_t crc16_calc(uint16_t crc, const uint8_t* data, size_t len) {
             constexpr uint16_t crctab[256] = {
                 0x0000,0x1021,0x2042,0x3063,0x4084,0x50a5,0x60c6,0x70e7,0x8108,0x9129,0xa14a,0xb16b,0xc18c,0xd1ad,0xe1ce,0xf1ef,
                 0x1231,0x0210,0x3273,0x2252,0x52b5,0x4294,0x72f7,0x62d6,0x9339,0x8318,0xb37b,0xa35a,0xd3bd,0xc39c,0xf3ff,0xe3de,
@@ -230,8 +237,8 @@ namespace B24 {
                 0xfd2e,0xed0f,0xdd6c,0xcd4d,0xbdaa,0xad8b,0x9de8,0x8dc9,0x7c26,0x6c07,0x5c64,0x4c45,0x3ca2,0x2c83,0x1ce0,0x0cc1,
                 0xef1f,0xff3e,0xcf5d,0xdf7c,0xaf9b,0xbfba,0x8fd9,0x9ff8,0x6e17,0x7e36,0x4e55,0x5e74,0x2e93,0x3eb2,0x0ed1,0x1ef0
             };
-            for (auto byte : buf) {
-                crc = (crc << 8) ^ crctab[((crc >> 8) ^ byte) & 0xFF];
+            for (size_t i = 0; i < len; ++i) {
+                crc = (crc << 8) ^ crctab[((crc >> 8) ^ data[i]) & 0xFF];
             }
             return crc;
         }
@@ -278,15 +285,19 @@ namespace B24 {
             // reserved_future_use(4) | PES_data_packet_header_length(4)
             pesData[2] = 0b11110000 | (pesDataPacketHeader.size() & 0b1111);
 
-            if (pesDataPacketHeader.size() > 16) {
-                throw std::runtime_error("pesDataPacketHeader size exceeds 16 bytes.");
+            if (pesDataPacketHeader.size() > 15) {
+                throw std::runtime_error("pesDataPacketHeader size exceeds 15 bytes.");
+            }
+
+            std::vector<uint8_t> packed;
+            if (!dataGroup.pack(packed)) {
                 return false;
             }
 
             output.insert(output.end(), pesData.begin(), pesData.end());
-
-            std::vector<uint8_t> packed;
-            dataGroup.pack(packed);
+            if (!pesDataPacketHeader.empty()) {
+                output.insert(output.end(), pesDataPacketHeader.begin(), pesDataPacketHeader.end());
+            }
             output.insert(output.end(), packed.begin(), packed.end());
             return true;
         }

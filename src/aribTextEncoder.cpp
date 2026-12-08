@@ -1,4 +1,5 @@
 ﻿#include "aribTextEncoder.h"
+#include <cstring>
 #include "config.h"
 #include <array>
 #include <mutex>
@@ -154,11 +155,15 @@ constexpr TextReplacement jisX0201KatakanaTable[] = {
 };
 
 void replaceSequence(std::string& str, std::string_view sequence, const char* replacement) {
+    if (sequence.empty()) {
+        return;
+    }
+    const std::size_t repLen = std::strlen(replacement);
     std::size_t pos = 0;
 
     while ((pos = str.find(sequence, pos)) != std::string::npos) {
-        str.replace(pos, sequence.size(), replacement);
-        pos += 1;
+        str.replace(pos, sequence.size(), replacement, repLen);
+        pos += repLen;
     }
 }
 
