@@ -8,12 +8,14 @@
 #include "casProxyClient.h"
 
 #ifdef WIN32
+// Inline variables, so that code which only checks the flags (AcasHandler,
+// CasProxyClient) links without pulling in smartCard.cpp.
 // Set from DllMain() on DLL_PROCESS_DETACH. The MSVC CRT runs static
 // destructors after the user DllMain returns and still holds the loader lock,
 // and FreeLibrary() must not be called from there - see ~LocalSmartCard().
-extern std::atomic<bool> g_processDetaching;
+inline std::atomic<bool> g_processDetaching{false};
 // ExitProcess has already stopped other threads; PC/SC waits cannot complete.
-extern std::atomic<bool> g_processTerminating;
+inline std::atomic<bool> g_processTerminating{false};
 #endif
 
 class ApduResponse {

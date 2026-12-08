@@ -1,4 +1,6 @@
 #include "casProxyClient.h"
+#include "smartCard.h"
+#include <algorithm>
 #include <array>
 #include <future>
 
@@ -8,6 +10,12 @@ CasProxyClient::CasProxyClient(const std::string& host, uint16_t port)
 }
 
 CasProxyClient::~CasProxyClient() {
+#ifdef WIN32
+    if (g_processTerminating.load(std::memory_order_relaxed)) {
+        if (thread.joinable()) thread.detach();
+        return;
+    }
+#endif
     close();
     workGuard.reset();
     io_context.stop();
@@ -268,11 +276,15 @@ LONG CasProxyClient::scardListReaders(SCARDCONTEXT hContext, LPCSTR mszGroups, L
     }
 
     if (*pcchReaders == SCARD_AUTOALLOCATE) {
+        if (mszReaders == nullptr) {
+            return SCARD_E_INVALID_PARAMETER;
+        }
         uint32_t readersLength = 0;
         {
             casproxy::SCardListReadersRequest req;
             req.hContext = hContext;
             if (mszGroups != nullptr) {
+                req.isGroupsNull = false;
                 req.groups = mszGroups;
             }
 
@@ -305,6 +317,7 @@ LONG CasProxyClient::scardListReaders(SCARDCONTEXT hContext, LPCSTR mszGroups, L
             casproxy::SCardListReadersRequest req;
             req.hContext = hContext;
             if (mszGroups != nullptr) {
+                req.isGroupsNull = false;
                 req.groups = mszGroups;
             }
             req.readersLength = readersLength;
@@ -328,8 +341,14 @@ LONG CasProxyClient::scardListReaders(SCARDCONTEXT hContext, LPCSTR mszGroups, L
                 return res->apiReturn;
             }
 
-            *(LPSTR*)mszReaders = new char[res->readers.size()];
-            memcpy(*(LPSTR*)mszReaders, res->readers.data(), res->readers.size());
+            const size_t rawSize = res->readers.size();
+            char* allocBuf = new char[rawSize + 2];
+            if (rawSize > 0) {
+                memcpy(allocBuf, res->readers.data(), rawSize);
+            }
+            allocBuf[rawSize] = '\0';
+            allocBuf[rawSize + 1] = '\0';
+            *(LPSTR*)mszReaders = allocBuf;
 
             return res->apiReturn;
         }
@@ -338,6 +357,7 @@ LONG CasProxyClient::scardListReaders(SCARDCONTEXT hContext, LPCSTR mszGroups, L
         casproxy::SCardListReadersRequest req;
         req.hContext = hContext;
         if (mszGroups != nullptr) {
+            req.isGroupsNull = false;
             req.groups = mszGroups;
         }
         req.readersLength = *pcchReaders;
@@ -492,6 +512,7 @@ LONG CasProxyClient::scardTransmit(SCARDHANDLE hCard, LPCSCARD_IO_REQUEST pioSen
         req.isRecvPciNull = true;
     }
     else {
+        req.isRecvPciNull = false;
         req.recvPciProtocol = pioRecvPci->dwProtocol;
         req.recvPciLength = pioRecvPci->cbPciLength;
     }
@@ -509,11 +530,23 @@ LONG CasProxyClient::scardTransmit(SCARDHANDLE hCard, LPCSCARD_IO_REQUEST pioSen
         throw std::runtime_error(std::string("CasProxyServer returned an error response"));
     }
 
-    if (pbRecvBuffer != nullptr) {
-        memcpy(pbRecvBuffer, res->recvBuffer.data(), std::min(*pcbRecvLength, static_cast<DWORD>(res->recvBuffer.size())));
+    const DWORD cap = *pcbRecvLength;
+    if (res->apiReturn == SCARD_S_SUCCESS) {
+        if (res->recvLength > res->recvBuffer.size() || res->recvLength > cap) {
+            return SCARD_E_INSUFFICIENT_BUFFER;
+        }
+        if (pbRecvBuffer != nullptr && res->recvLength > 0) {
+            memcpy(pbRecvBuffer, res->recvBuffer.data(), res->recvLength);
+        }
+        *pcbRecvLength = res->recvLength;
     }
-
-    *pcbRecvLength = res->recvLength;
+    else {
+        if (pbRecvBuffer != nullptr && !res->recvBuffer.empty()) {
+            const DWORD copyLen = std::min(cap, static_cast<DWORD>(res->recvBuffer.size()));
+            memcpy(pbRecvBuffer, res->recvBuffer.data(), copyLen);
+        }
+        *pcbRecvLength = std::min(res->recvLength, static_cast<uint32_t>(res->recvBuffer.size()));
+    }
 
     if (pioRecvPci != nullptr) {
         if (!res->isRecvPciNull) {
