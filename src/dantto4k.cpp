@@ -262,11 +262,12 @@ void ProbePatSection(const uint8_t* section, size_t size, TsProbeState& state)
     }
 
     const uint16_t sectionLength = static_cast<uint16_t>(((section[1] & 0x0F) << 8) | section[2]);
-    if (sectionLength + 3 > size) {
+    if (sectionLength < 9 || 3 + static_cast<size_t>(sectionLength) > size) {
         return;
     }
 
-    for (size_t pos = 8; pos + 4 <= (3 + sectionLength - 4); pos += 4) {
+    const size_t end = 3 + static_cast<size_t>(sectionLength) - 4;
+    for (size_t pos = 8; pos + 4 <= end; pos += 4) {
         const uint16_t programNumber = ReadTs16(section + pos);
         const uint16_t pid = static_cast<uint16_t>(((section[pos + 2] & 0x1F) << 8) | section[pos + 3]);
         if (programNumber != 0) {
@@ -283,15 +284,15 @@ void ProbePmtSection(const uint8_t* section, size_t size, TsProbeState& state)
     }
 
     const uint16_t sectionLength = static_cast<uint16_t>(((section[1] & 0x0F) << 8) | section[2]);
-    if (sectionLength + 3 > size) {
+    if (sectionLength < 13 || 3 + static_cast<size_t>(sectionLength) > size) {
         return;
     }
 
     state.pcrPid = static_cast<uint16_t>(((section[8] & 0x1F) << 8) | section[9]);
 
     const uint16_t programInfoLength = static_cast<uint16_t>(((section[10] & 0x0F) << 8) | section[11]);
-    size_t pos = 12 + programInfoLength;
-    const size_t end = 3 + sectionLength - 4;
+    size_t pos = 12 + static_cast<size_t>(programInfoLength);
+    const size_t end = 3 + static_cast<size_t>(sectionLength) - 4;
     while (pos + 5 <= end) {
         const uint8_t streamType = section[pos];
         const uint16_t elementaryPid = static_cast<uint16_t>(((section[pos + 1] & 0x1F) << 8) | section[pos + 2]);
@@ -343,12 +344,12 @@ void ProbeTsPacket(const uint8_t* packet, TsProbeState& state, size_t sampleLimi
     const bool payloadUnitStart = (packet[1] & 0x40) != 0;
     const uint16_t pid = static_cast<uint16_t>(((packet[1] & 0x1F) << 8) | packet[2]);
     const uint8_t adaptationControl = static_cast<uint8_t>((packet[3] >> 4) & 0x03);
-    if (adaptationControl == 0 || adaptationControl == 2) {
+    if (adaptationControl == 0) {
         return;
     }
 
     size_t pos = 4;
-    if (adaptationControl == 3) {
+    if (adaptationControl == 2 || adaptationControl == 3) {
         if (pos >= 188) {
             return;
         }
@@ -385,6 +386,9 @@ void ProbeTsPacket(const uint8_t* packet, TsProbeState& state, size_t sampleLimi
             }
         }
         pos += 1 + adaptationLength;
+        if (adaptationControl == 2) {
+            return;
+        }
     }
     if (pos >= 188) {
         return;
@@ -994,9 +998,20 @@ int main(int argc, char* argv[]) {
     uint64_t fileSize = 0;
     if (!useStdin) {
         auto currentPos = inputFs->tellg();
-        inputFs->seekg(0, std::ios::end);
-        fileSize = inputFs->tellg();
-        inputFs->seekg(currentPos);
+        if (currentPos >= 0) {
+            inputFs->seekg(0, std::ios::end);
+            auto endPos = inputFs->tellg();
+            if (endPos >= 0) {
+                fileSize = static_cast<uint64_t>(endPos);
+                inputFs->seekg(currentPos);
+            }
+            else {
+                inputFs->clear();
+            }
+        }
+        else {
+            inputFs->clear();
+        }
     }
     ProgressReporter progressReporter(fileSize, !args.noProgress);
 
@@ -1127,7 +1142,11 @@ int main(int argc, char* argv[]) {
                 auto readSize = static_cast<size_t>(bytesRead);
                 inputBuffer.insert(inputBuffer.end(), readBuffer.data(), readBuffer.data() + readSize);
             }
-            if (bytesRead == 0 && inputStream->eof()) {
+            if (inputStream->bad()) {
+                std::cerr << "Error reading input stream" << std::endl;
+                return 1;
+            }
+            if (bytesRead == 0 && (inputStream->eof() || inputStream->fail())) {
                 inputEnded = true;
             }
         }
@@ -1212,7 +1231,10 @@ int main(int argc, char* argv[]) {
         std::cerr << "MMTS decode failed packets: " << decodeFailedPacketCount << std::endl;
     }
     if (mapWriter.isOpen()) {
-        mapWriter.close();
+        if (!mapWriter.close()) {
+            std::cerr << "Error writing MMTS map: " << args.mmtsMapPath << std::endl;
+            return 1;
+        }
         std::cerr << "MMTS map written: " << args.mmtsMapPath << std::endl;
     }
 

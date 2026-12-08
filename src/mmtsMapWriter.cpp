@@ -111,23 +111,27 @@ bool MmtsMapWriter::open(const std::filesystem::path& mapPath, Format mapFormat)
     return true;
 }
 
-void MmtsMapWriter::close()
+bool MmtsMapWriter::close()
 {
     if (path.empty())
-        return;
+        return true;
 
     if (sourceSize == 0)
         sourceSize = outputOffset;
 
+    bool ok = false;
     std::ofstream ofs(path, std::ios::binary);
     if (ofs) {
         if (format == Format::Text)
             writeText(ofs);
         else
             writeBinary(ofs);
+        ofs.flush();
+        ok = static_cast<bool>(ofs);
     }
 
     path.clear();
+    return ok;
 }
 
 void MmtsMapWriter::noteOutputPacket(size_t size)
@@ -204,7 +208,7 @@ void MmtsMapWriter::rememberTimedPoint(std::vector<TimedPoint>& points, char kin
         return;
     if (points.size() > 0) {
         long long& last = (kind == 'r') ? lastRapPointMs : lastSeekPointMs;
-        if (last >= 0 && timeMs < last + minGapMs)
+        if (last >= 0 && timeMs >= last && timeMs < last + minGapMs)
             return;
         last = timeMs;
     } else {

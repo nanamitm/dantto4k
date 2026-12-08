@@ -292,10 +292,15 @@ bool zlibInflate(const std::vector<uint8_t>& input, std::vector<uint8_t>& output
         inflater.run();
         const size_t end = inflater.endPosition();
         if (input.size() - end < 4) {
+            output.clear();
             return false;
         }
         const uint32_t expected = (static_cast<uint32_t>(input[end]) << 24) | (input[end + 1] << 16) | (input[end + 2] << 8) | input[end + 3];
-        return expected == adler32(output);
+        if (expected != adler32(output)) {
+            output.clear();
+            return false;
+        }
+        return true;
     }
     catch (const InflateError&) {
         output.clear();
