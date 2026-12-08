@@ -14,8 +14,10 @@ bool CompressedIPPacket::unpack(Common::ReadStream& stream)
 
 		switch (headerType) {
 		case ContextHeaderType::ContextIdPartialIpv4AndPartialUdp:
+			stream.skip(20);
 			break;
 		case ContextHeaderType::ContextIdIpv4Identifier:
+			stream.skip(2);
 			break;
 		case ContextHeaderType::ContextIdPartialIpv6AndPartialUdp:
 			ipv6.assign(38, 0);
@@ -26,6 +28,8 @@ bool CompressedIPPacket::unpack(Common::ReadStream& stream)
 			break;
 		case ContextHeaderType::ContextIdNoCompressedHheader:
 			break;
+		default:
+			return false;
 		}
 	}
 	catch (const std::out_of_range&) {

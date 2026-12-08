@@ -30,7 +30,8 @@ bool MpuTimestampDescriptor::unpack(Common::ReadStream& stream) {
 		for (int i = 0; i < descriptorLength / 12; i++) {
 			Entry entry;
 			entry.mpuSequenceNumber = nstream.getBe32U();
-			entry.mpuPresentationTime = ff_parse_ntp_time2(nstream.getBe64U()) - NTP_OFFSET_US;
+			const uint64_t us = ff_parse_ntp_time2(nstream.getBe64U());
+			entry.mpuPresentationTime = (us >= NTP_OFFSET_US) ? (us - NTP_OFFSET_US) : 0;
 			entries.push_back(entry);
 		}
 

@@ -4,7 +4,7 @@
 namespace MmtTlv {
 
 class MhLinkageDescriptor
-    : public MmtDescriptorTemplate<0xF000> {
+    : public MmtDescriptorTemplate<0xF000, true> {
 public:
     bool unpack(Common::ReadStream& stream) override;
 

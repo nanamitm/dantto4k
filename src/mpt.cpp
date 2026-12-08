@@ -12,7 +12,7 @@ bool Mpt::unpack(Common::ReadStream& stream) {
 		length = stream.getBe16U();
 		uint8_t uint8 = stream.get8U();
 		reserved = (uint8 & 0b11111100) >> 2;
-		mptMode = (uint8 & 0x00000011);
+		mptMode = (uint8 & 0b00000011);
 
 		mmtPackageIdLength = stream.get8U();
 		if (stream.leftBytes() < mmtPackageIdLength) {
@@ -57,7 +57,7 @@ bool Mpt::Asset::unpack(Common::ReadStream& stream) {
 
 		assetType = stream.getBe32U();
 		uint8_t uint8 = stream.get8U();
-		reserved = (uint8 & 0b11111110) >> 2;
+		reserved = (uint8 & 0b11111110) >> 1;
 		assetClockRelationFlag = (uint8 & 0x00000001);
 		locationCount = stream.get8U();
 		for (int i = 0; i < locationCount; i++) {
