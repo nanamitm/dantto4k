@@ -362,7 +362,15 @@ struct PathParser {
         if (pos >= text.size() || isCommand(text[pos])) {
             return std::nullopt;
         }
-        const char* begin = text.data() + pos;
+        // SVG numbers may carry an explicit '+', which from_chars rejects.
+        size_t start = pos;
+        if (text[start] == '+') {
+            ++start;
+            if (start >= text.size() || text[start] == '+' || text[start] == '-') {
+                return std::nullopt;
+            }
+        }
+        const char* begin = text.data() + start;
         const char* end = text.data() + text.size();
         double value = 0.0;
         const auto res = std::from_chars(begin, end, value);
