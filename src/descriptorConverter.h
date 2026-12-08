@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <string>
 #include "accessControlDescriptor.h"
 #include "contentCopyControlDescriptor.h"
 #include "mhAudioComponentDescriptor.h"
@@ -24,6 +26,61 @@
 #include "aribTextEncoder.h"
 #include "timeUtil.h"
 #include "mhApplicationDescriptor.h"
+
+// TSDuck re-encodes descriptor strings with the context's output charset,
+// which is the DVB one - it would prefix 0x15 and send UTF-8, or drop every
+// byte from 0x80 up. ARIB text is encoded here instead and carried through
+// unchanged: each UString character holds one already encoded byte.
+class AribRawByteCharset final : public ts::Charset {
+public:
+    bool decode(ts::UString& str, const uint8_t* data, size_t size) const override {
+        str.clear();
+        str.reserve(size);
+        for (size_t i = 0; i < size; ++i) {
+            str.push_back(static_cast<ts::UChar>(data[i]));
+        }
+        return true;
+    }
+    bool canEncode(const ts::UString& str, size_t start = 0, size_t count = ts::NPOS) const override {
+        const size_t end = start + std::min(count, str.size() - std::min(start, str.size()));
+        for (size_t i = start; i < end; ++i) {
+            if (str[i] > 0xFF) {
+                return false;
+            }
+        }
+        return true;
+    }
+    size_t encode(uint8_t*& buffer, size_t& size, const ts::UString& str, size_t start = 0, size_t count = ts::NPOS) const override {
+        size_t done = 0;
+        for (size_t i = start; i < str.size() && done < count && size > 0; ++i, ++done) {
+            if (str[i] > 0xFF) {
+                continue;
+            }
+            *buffer++ = static_cast<uint8_t>(str[i]);
+            --size;
+        }
+        return done;
+    }
+};
+
+// Never destroyed: ts::Charset unregisters itself on destruction, and at
+// exit TSDuck's charset repository may already be gone.
+inline const AribRawByteCharset& aribRawByteCharset() {
+    static const AribRawByteCharset* const charset = new AribRawByteCharset();
+    return *charset;
+}
+
+// UTF-8 text from an MMT descriptor as ARIB bytes, for a TSDuck descriptor
+// serialized with aribRawByteCharset().
+inline ts::UString toAribDescriptorText(const std::string& utf8) {
+    const std::string encoded = arib::text::encode(utf8);
+    ts::UString text;
+    text.reserve(encoded.size());
+    for (unsigned char byte : encoded) {
+        text.push_back(static_cast<ts::UChar>(byte));
+    }
+    return text;
+}
 
 constexpr uint8_t convertVideoComponentType(uint8_t videoResolution, uint8_t videoAspectRatio) {
     if (videoResolution > 7) {
@@ -57,13 +114,26 @@ struct DescriptorConverter<MmtTlv::MhShortEventDescriptor> {
             + 1 // text_length
             + textBlock.size(); // text
 
-        // cut the text if the descriptor length is exceeded
+        // cut the text if the descriptor length is exceeded (at UTF-8 codepoint boundary before ARIB encoding)
         if (descriptorLength > 257) {
-            if (descriptorLength - textBlock.size() > 257) {
+            const size_t fixedLength = descriptorLength - textBlock.size();
+            if (fixedLength > 257) {
                 return std::nullopt;
             }
 
-            textBlock.resize(257 - (descriptorLength - textBlock.size()));
+            const size_t maxTextBytes = 257 - fixedLength;
+            std::string truncatedUtf8 = mmtDescriptor.text;
+            while (!truncatedUtf8.empty() && textBlock.size() > maxTextBytes) {
+                size_t pos = truncatedUtf8.size() - 1;
+                while (pos > 0 && (static_cast<unsigned char>(truncatedUtf8[pos]) & 0xC0) == 0x80) {
+                    --pos;
+                }
+                truncatedUtf8.resize(pos);
+                textBlock = arib::text::encode(truncatedUtf8);
+            }
+            if (textBlock.size() > maxTextBytes) {
+                textBlock.clear();
+            }
 
             descriptorLength = 1 // descriptor_tag
                 + 1 // descriptor_length
@@ -199,8 +269,7 @@ struct DescriptorConverter<MmtTlv::MhAudioComponentDescriptor> {
         tsDescriptor.sampling_rate = mmtDescriptor.samplingRate;
         tsDescriptor.ISO_639_language_code = ts::UString::FromUTF8(mmtDescriptor.language1);
 
-        std::string textBlock = arib::text::encode(mmtDescriptor.text);
-        tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+        tsDescriptor.text = toAribDescriptorText(mmtDescriptor.text);
         return tsDescriptor;
     }
 };
@@ -211,10 +280,9 @@ struct DescriptorConverter<MmtTlv::VideoComponentDescriptor> {
         ts::ComponentDescriptor tsDescriptor;
         tsDescriptor.stream_content = 1; // video
         tsDescriptor.component_type = convertVideoComponentType(mmtDescriptor.videoResolution, mmtDescriptor.videoAspectRatio);
+        tsDescriptor.component_tag = static_cast<uint8_t>(mmtDescriptor.componentTag);
         tsDescriptor.language_code = ts::UString::FromUTF8(mmtDescriptor.language);
-
-        std::string textBlock = arib::text::encode(mmtDescriptor.text);
-        tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+        tsDescriptor.text = toAribDescriptorText(mmtDescriptor.text);
         return tsDescriptor;
     }
 };
@@ -305,15 +373,13 @@ struct DescriptorConverter<MmtTlv::MhSeriesDescriptor> {
                 tsDescriptor.expire_date = ts::Time(tm.tm_year, tm.tm_mon, tm.tm_mday, 0, 0);
             }
             catch (const ts::Time::TimeError&) {
-                return {};
+                tsDescriptor.expire_date.reset();
             }
         }
 
         tsDescriptor.episode_number = mmtDescriptor.episodeNumber;
         tsDescriptor.last_episode_number = mmtDescriptor.lastEpisodeNumber;
-
-        std::string seriesNameBlock = arib::text::encode(mmtDescriptor.seriesNameChar);
-        tsDescriptor.series_name = ts::UString::FromUTF8(reinterpret_cast<const char*>(seriesNameBlock.data()), seriesNameBlock.size());
+        tsDescriptor.series_name = toAribDescriptorText(mmtDescriptor.seriesNameChar);
 
         return tsDescriptor;
     }
@@ -353,8 +419,7 @@ struct DescriptorConverter<MmtTlv::MultimediaServiceInformationDescriptor> {
         if (mmtDescriptor.dataComponentId == 0x0020) {
             tsDescriptor.ISO_639_language_code = ts::UString::FromUTF8(mmtDescriptor.language);
 
-            std::string textBlock = arib::text::encode(mmtDescriptor.text);
-            tsDescriptor.text = ts::UString::FromUTF8(reinterpret_cast<const char*>(textBlock.data()), textBlock.size());
+            tsDescriptor.text = toAribDescriptorText(mmtDescriptor.text);
         }
 
         tsDescriptor.selector_bytes.resize(mmtDescriptor.selectorByte.size());
@@ -417,8 +482,7 @@ struct DescriptorConverter<MmtTlv::MhLogoTransmissionDescriptor> {
             tsDescriptor.logo_id = mmtDescriptor.logoId;
         }
         else if (mmtDescriptor.logoTransmissionType == 0x03) {
-            std::string logoCharBlock = arib::text::encode(mmtDescriptor.logoChar);
-            tsDescriptor.logo_char = ts::UString::FromUTF8(reinterpret_cast<const char*>(logoCharBlock.data()), logoCharBlock.size());
+            tsDescriptor.logo_char = toAribDescriptorText(mmtDescriptor.logoChar);
         }
         return tsDescriptor;
     }

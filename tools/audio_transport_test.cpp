@@ -6,6 +6,9 @@
 #include "mmtsMapWriter.h"
 #include "tsVerifier.h"
 #include "ntp.h"
+#include "descriptorConverter.h"
+#include <algorithm>
+#include <cstring>
 #include <sstream>
 #include <iterator>
 #include <cstdio>
@@ -260,12 +263,49 @@ static void testPcrIntervalStaysWithinLimit() {
         require(pcr->largestPcrInterval90k>=90*50,"PCR must stay sparse: at least 50 ms apart");
     }
 }
+static void feedNtp(RemuxerHandler& remux,double sec) {
+    NTPv4 ntp{};
+    ntp.transmit_timestamp.seconds=2208988800u+static_cast<uint32_t>(sec);
+    ntp.transmit_timestamp.fraction=static_cast<uint32_t>((sec-static_cast<uint32_t>(sec))*4294967296.0);
+    remux.onNtp(ntp);
+}
+static void testPcrIgnoresLaggingSourceButFollowsClockStep() {
+    MmtTlvDemuxer demux; RemuxerHandler remux(demux);
+    auto verifier=std::make_unique<TsVerifier>();remux.setOutputCallback([&](const uint8_t* p,size_t n){verifier->feed(p,n);});
+    // A second clock source 1.5 s behind the first must not pull PCR back.
+    for(int frame=0;frame<300;++frame) {
+        const double sec=1000.0+frame/59.94;
+        feedNtp(remux,sec);feedNtp(remux,sec-1.5);
+    }
+    const auto* pcr=verifier->getPid(PCR_PID);
+    require(pcr && pcr->pcrCount>1 && pcr->pcrBackward==0,"a lagging clock source must not send PCR backward");
+    const uint64_t before=pcr->pcrCount;
+    // A 60 s step back is a real discontinuity: PCR follows it at once, flagged.
+    for(int frame=0;frame<60;++frame) feedNtp(remux,900.0+frame/59.94);
+    pcr=verifier->getPid(PCR_PID);
+    require(pcr->pcrCount>before+5,"PCR must follow a large clock step back");
+    require(pcr->pcrBackward==0,"a clock step back must carry the discontinuity indicator");
+}
+static void testDescriptorTextStaysArib() {
+    VideoComponentDescriptor video{};
+    video.videoResolution=6;video.videoAspectRatio=3;video.componentTag=0;
+    std::copy_n("jpn",4,video.language);
+    video.text="\xE6\x98\xA0\xE5\x83\x8F" "HD \xE3\x81\xB2\xE3\x82\x89\xE3\x81\x8C\xE3\x81\xAA"; // video HD + hiragana
+    const auto tsDescriptor=DescriptorConverter<VideoComponentDescriptor>::convert(video);
+    ts::DuckContext duck;duck.addStandards(ts::Standards::ISDB);duck.setDefaultCharsetOut(&aribRawByteCharset());
+    ts::Descriptor bin;tsDescriptor.serialize(duck,bin);
+    const std::string expected=arib::text::encode(video.text);
+    require(std::any_of(expected.begin(),expected.end(),[](char c){return static_cast<unsigned char>(c)>=0x80;}),
+        "the sample must need bytes from 0x80 up");
+    require(bin.payloadSize()==6+expected.size() && std::memcmp(expected.data(),bin.payload()+6,expected.size())==0,
+        "descriptor text must carry the ARIB encoder's bytes unchanged");
+}
 int main() {
  try {
     for(size_t split=1;split<rawAudio().size();++split) {
         testSplit(split,false,false);testSplit(split,true,false);testSplit(split,false,true);
     }
-    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();
+    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();testPcrIgnoresLaggingSourceButFollowsClockStep();testDescriptorTextStaysArib();
     std::puts("PASS: fragmented ADTS/LOAS audio, 22.2ch routing, timestamps, PES lengths and loss/size recovery");return 0;
  } catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }
