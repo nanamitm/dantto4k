@@ -660,8 +660,24 @@ void RemuxerHandler::writePcr(uint64_t pcrBase90k) {
     // Keep PCR sparse but regular enough for DirectShow splitters. PCR is only
     // written when a clock source arrives, at least once per frame, so waiting
     // 50 ms stays within the 100 ms limit of ISO/IEC 13818-1 at broadcast frame rates.
-    if (lastWrittenPcr != 0 && pcrBase90k >= lastWrittenPcr && pcrBase90k < lastWrittenPcr + 90 * 50) {
-        return;
+    //
+    // Two sources feed this: NTP packets and the video DTS. They run a little
+    // apart, so a smaller value from the lagging source is not a clock step;
+    // writing it would send PCR back and forth. Only a large step back is a
+    // real discontinuity, and it is signalled as one.
+    constexpr uint64_t kPcrMinInterval90k = 90 * 50;
+    constexpr uint64_t kPcrDiscontinuity90k = 90 * 10000;
+    bool discontinuity = false;
+    if (lastWrittenPcr != 0) {
+        if (pcrBase90k < lastWrittenPcr) {
+            if (lastWrittenPcr - pcrBase90k < kPcrDiscontinuity90k) {
+                return;
+            }
+            discontinuity = true;
+        }
+        else if (pcrBase90k < lastWrittenPcr + kPcrMinInterval90k) {
+            return;
+        }
     }
 
     auto& cc = mapCC[PCR_PID];
@@ -670,6 +686,9 @@ void RemuxerHandler::writePcr(uint64_t pcrBase90k) {
     cc++;
 
     packet.setPCR(pcrBase90k * 300, true);
+    if (discontinuity) {
+        packet.setDiscontinuityIndicator();
+    }
     if (outputCallback) {
         outputCallback(packet.b, packet.getHeaderSize() + packet.getPayloadSize());
     }
