@@ -1,4 +1,5 @@
 #include "remuxerHandler.h"
+#include <climits>
 #include "accessControlDescriptor.h"
 #include "contentCopyControlDescriptor.h"
 #include "mhAudioComponentDescriptor.h"
