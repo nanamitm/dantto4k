@@ -6,6 +6,9 @@
 #include "mmtsMapWriter.h"
 #include "tsVerifier.h"
 #include "ntp.h"
+#include "descriptorConverter.h"
+#include <algorithm>
+#include <cstring>
 #include <sstream>
 #include <iterator>
 #include <cstdio>
@@ -283,12 +286,26 @@ static void testPcrIgnoresLaggingSourceButFollowsClockStep() {
     require(pcr->pcrCount>before+5,"PCR must follow a large clock step back");
     require(pcr->pcrBackward==0,"a clock step back must carry the discontinuity indicator");
 }
+static void testDescriptorTextStaysArib() {
+    VideoComponentDescriptor video{};
+    video.videoResolution=6;video.videoAspectRatio=3;video.componentTag=0;
+    std::copy_n("jpn",4,video.language);
+    video.text="\xE6\x98\xA0\xE5\x83\x8F" "HD \xE3\x81\xB2\xE3\x82\x89\xE3\x81\x8C\xE3\x81\xAA"; // video HD + hiragana
+    const auto tsDescriptor=DescriptorConverter<VideoComponentDescriptor>::convert(video);
+    ts::DuckContext duck;duck.addStandards(ts::Standards::ISDB);duck.setDefaultCharsetOut(&aribRawByteCharset());
+    ts::Descriptor bin;tsDescriptor.serialize(duck,bin);
+    const std::string expected=arib::text::encode(video.text);
+    require(std::any_of(expected.begin(),expected.end(),[](char c){return static_cast<unsigned char>(c)>=0x80;}),
+        "the sample must need bytes from 0x80 up");
+    require(bin.payloadSize()==6+expected.size() && std::memcmp(expected.data(),bin.payload()+6,expected.size())==0,
+        "descriptor text must carry the ARIB encoder's bytes unchanged");
+}
 int main() {
  try {
     for(size_t split=1;split<rawAudio().size();++split) {
         testSplit(split,false,false);testSplit(split,true,false);testSplit(split,false,true);
     }
-    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();testPcrIgnoresLaggingSourceButFollowsClockStep();
+    testRecovery();testMiddleAndMalformed();testMaximumFrame();testMultiServicePmtAndMap();testLenientFrames();testPmtPidSurvivesPltChanges();testVerifierAcceptsRemuxerOutput();testConversionReport();testPcrIntervalStaysWithinLimit();testPcrIgnoresLaggingSourceButFollowsClockStep();testDescriptorTextStaysArib();
     std::puts("PASS: fragmented ADTS/LOAS audio, 22.2ch routing, timestamps, PES lengths and loss/size recovery");return 0;
  } catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

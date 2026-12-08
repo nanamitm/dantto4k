@@ -453,6 +453,7 @@ void RemuxerHandler::onPacketDrop(uint16_t packetId, const MmtTlv::MmtStream* mm
 RemuxerHandler::RemuxerHandler(MmtTlv::MmtTlvDemuxer& demuxer)
     : demuxer(demuxer) {
     duck.addStandards(ts::Standards::ISDB);
+    duck.setDefaultCharsetOut(&aribRawByteCharset());
     appDataTransport.setSectionCallback([this](uint16_t serviceId, const uint8_t* data, size_t size) {
         writeAppDataSection(serviceId, data, size);
     });
