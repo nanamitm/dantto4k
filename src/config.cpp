@@ -26,8 +26,18 @@ Config loadConfig(const std::string& filename) {
 
      std::string currentSection;
      std::string line;
+     bool firstLine = true;
 
      while (std::getline(file, line)) {
+         if (firstLine) {
+             firstLine = false;
+             if (line.size() >= 3 &&
+                 static_cast<unsigned char>(line[0]) == 0xEF &&
+                 static_cast<unsigned char>(line[1]) == 0xBB &&
+                 static_cast<unsigned char>(line[2]) == 0xBF) {
+                 line.erase(0, 3);
+             }
+         }
          line = trim(line);
 
          if (line.empty() || line[0] == '#' || line[0] == ';') {

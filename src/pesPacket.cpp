@@ -26,36 +26,49 @@ bool PESPacket::pack(std::vector<uint8_t>& output) {
 	stream.put8U(streamId);
 
 	uint8_t flags = 0;
-	uint8_t headerLength = 0;
+	size_t headerLength = 0;
 
-	if (pts != NOPTS_VALUE) {
-		headerLength += 5;
-		flags |= 0b10000000;
-	}
-	
-	if (dts != NOPTS_VALUE && pts != NOPTS_VALUE && dts != pts) {
-		headerLength += 5;
-		flags |= 0b01000000;
-	}
+	if (streamId != 0xBF) {
+		if (pts != NOPTS_VALUE) {
+			headerLength += 5;
+			flags |= 0b10000000;
+		}
+		
+		if (dts != NOPTS_VALUE && pts != NOPTS_VALUE && dts != pts) {
+			headerLength += 5;
+			flags |= 0b01000000;
+		}
 
-	if (privateData) {
-		flags |= 0b00000001;
-		headerLength += 1 + static_cast<uint8_t>(privateData->size());
-	}
+		if (privateData) {
+			if (privateData->size() != 16) {
+				return false;
+			}
+			flags |= 0b00000001;
+			headerLength += 1 + privateData->size();
+		}
 
-	if (stuffingByteLength) {
-		headerLength += stuffingByteLength;
+		if (stuffingByteLength) {
+			headerLength += stuffingByteLength;
+		}
+
+		if (headerLength > 0xFF) {
+			return false;
+		}
 	}
 
 	size_t length = 0;
 	if (payloadLength > 0) {
 		length = payloadLength + headerLength;
-        if (streamId != 0xBF) {
-            length += 3;
-        }
+		if (streamId != 0xBF) {
+			length += 3;
+		}
 	}
 
 	if (length > 0xffff) {
+		const bool isVideoStream = (streamId >= 0xE0 && streamId <= 0xEF);
+		if (!isVideoStream) {
+			return false;
+		}
 		length = 0;
 	}
 
@@ -63,24 +76,24 @@ bool PESPacket::pack(std::vector<uint8_t>& output) {
 	if (streamId != 0xBF) {
 		stream.put8U(2 << 6 /* reserved */ | dataAlignmentIndicator << 2);
 		stream.put8U(flags);
-		stream.put8U(headerLength);
-	}
+		stream.put8U(static_cast<uint8_t>(headerLength));
 
-	if (pts != NOPTS_VALUE) {
-		writePts(stream, flags >> 6, pts);
-	}
-	if (dts != NOPTS_VALUE && pts != NOPTS_VALUE && dts != pts) {
-		writePts(stream, 1, dts);
-	}
+		if (pts != NOPTS_VALUE) {
+			writePts(stream, flags >> 6, pts);
+		}
+		if (dts != NOPTS_VALUE && pts != NOPTS_VALUE && dts != pts) {
+			writePts(stream, 1, dts);
+		}
 
-	if (privateData) {
-		stream.put8U(0b10001110);
-		stream.write(std::span<const uint8_t>{privateData->data(), privateData->size()});
-	}
+		if (privateData) {
+			stream.put8U(0b10001110);
+			stream.write(std::span<const uint8_t>{privateData->data(), privateData->size()});
+		}
 
-	if (stuffingByteLength) {
-		for (int i = 0; i < stuffingByteLength; i++) {
-			stream.put8U(0xFF);
+		if (stuffingByteLength) {
+			for (int i = 0; i < stuffingByteLength; i++) {
+				stream.put8U(0xFF);
+			}
 		}
 	}
 

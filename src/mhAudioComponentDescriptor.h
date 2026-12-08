@@ -23,8 +23,8 @@ public:
     bool mainComponentFlag;
     uint8_t qualityIndicator;
     uint8_t samplingRate;
-    char language1[4];
-    char language2[4];
+    char language1[4]{};
+    char language2[4]{};
     std::string text;
 };
 

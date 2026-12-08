@@ -19,12 +19,15 @@ bool Ecm::unpack(Common::ReadStream& stream) {
         sectionNumber = stream.get8U();
         lastSectionNumber = stream.get8U();
 
-        if (stream.leftBytes() < 4) {
+        if (sectionLength < 9 || static_cast<size_t>(sectionLength - 5) > stream.leftBytes()) {
             return false;
         }
 
-        ecmData.resize(stream.leftBytes() - 4);
-        stream.read(ecmData.data(), stream.leftBytes() - 4);
+        const size_t dataLen = static_cast<size_t>(sectionLength) - 9;
+        ecmData.resize(dataLen);
+        if (dataLen > 0) {
+            stream.read(ecmData.data(), dataLen);
+        }
 
         crc32 = stream.getBe32U();
     }

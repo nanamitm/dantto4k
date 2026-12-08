@@ -203,14 +203,35 @@ double ProbeBitrateMbps(const std::wstring &exePath, const std::wstring &filePat
 
 	PROCESS_INFORMATION pi{};
 
-	std::wstring cmdLine = L"\"" + exePath + L"\" --probe-bitrate \"" + filePath + L"\"";
+	auto quoteArg = [](const std::wstring& arg) {
+		std::wstring quoted = L"\"";
+		size_t backslashes = 0;
+		for (wchar_t ch : arg) {
+			if (ch == L'\\') {
+				++backslashes;
+			} else if (ch == L'\"') {
+				quoted.append(backslashes * 2 + 1, L'\\');
+				quoted.push_back(L'\"');
+				backslashes = 0;
+			} else {
+				quoted.append(backslashes, L'\\');
+				quoted.push_back(ch);
+				backslashes = 0;
+			}
+		}
+		quoted.append(backslashes * 2, L'\\');
+		quoted.push_back(L'\"');
+		return quoted;
+	};
+
+	std::wstring cmdLine = quoteArg(exePath) + L" --probe-bitrate " + quoteArg(filePath);
 	std::vector<wchar_t> cmdLineBuf(cmdLine.begin(), cmdLine.end());
 	cmdLineBuf.push_back(L'\0');
 
 	DLog(L"ProbeBitrateMbps: launching %ls", cmdLine.c_str());
 
 	const BOOL created = ::CreateProcessW(
-		nullptr, cmdLineBuf.data(), nullptr, nullptr, TRUE,
+		exePath.c_str(), cmdLineBuf.data(), nullptr, nullptr, TRUE,
 		CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
 
 	::CloseHandle(hWritePipe);
@@ -223,15 +244,46 @@ double ProbeBitrateMbps(const std::wstring &exePath, const std::wstring &filePat
 
 	std::string output;
 	char buf[4096];
-	DWORD bytesRead = 0;
-	while (::ReadFile(hReadPipe, buf, sizeof(buf), &bytesRead, nullptr) && bytesRead > 0) {
-		output.append(buf, bytesRead);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+	bool timedOut = false;
+	while (true) {
+		DWORD available = 0;
+		if (!::PeekNamedPipe(hReadPipe, nullptr, 0, nullptr, &available, nullptr)) {
+			break;
+		}
+		if (available > 0) {
+			DWORD bytesRead = 0;
+			const DWORD toRead = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buf)));
+			if (!::ReadFile(hReadPipe, buf, toRead, &bytesRead, nullptr) || bytesRead == 0) {
+				break;
+			}
+			output.append(buf, bytesRead);
+			continue;
+		}
+		if (::WaitForSingleObject(pi.hProcess, 10) == WAIT_OBJECT_0) {
+			while (::PeekNamedPipe(hReadPipe, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
+				DWORD bytesRead = 0;
+				const DWORD toRead = std::min<DWORD>(available, static_cast<DWORD>(sizeof(buf)));
+				if (!::ReadFile(hReadPipe, buf, toRead, &bytesRead, nullptr) || bytesRead == 0) {
+					break;
+				}
+				output.append(buf, bytesRead);
+			}
+			break;
+		}
+		if (std::chrono::steady_clock::now() >= deadline) {
+			timedOut = true;
+			::TerminateProcess(pi.hProcess, 1);
+			::WaitForSingleObject(pi.hProcess, 2000);
+			break;
+		}
 	}
 	::CloseHandle(hReadPipe);
 
-	::WaitForSingleObject(pi.hProcess, 60000); // up to 60s for a large file scan
 	DWORD exitCode = 1;
-	::GetExitCodeProcess(pi.hProcess, &exitCode);
+	if (!timedOut) {
+		::GetExitCodeProcess(pi.hProcess, &exitCode);
+	}
 	::CloseHandle(pi.hProcess);
 	::CloseHandle(pi.hThread);
 
@@ -373,9 +425,12 @@ public:
 
 	const bool GetTsStream(uint8_t* pDst, uint32_t* pdwSize, uint32_t* pdwRemain) override
 	{
+		if (!pDst || !pdwSize || !pdwRemain)
+			return false;
+		std::lock_guard<std::mutex> lock(m_Mutex);
 		uint8_t* pSrc = nullptr;
-		const bool ret = GetTsStream(&pSrc, pdwSize, pdwRemain);
-		if (ret && pSrc && pDst && *pdwSize)
+		const bool ret = GetTsStreamLocked(&pSrc, pdwSize, pdwRemain);
+		if (ret && pSrc && *pdwSize)
 			memcpy(pDst, pSrc, *pdwSize);
 		return ret;
 	}
@@ -383,7 +438,11 @@ public:
 	const bool GetTsStream(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* pdwRemain) override
 	{
 		std::lock_guard<std::mutex> lock(m_Mutex);
+		return GetTsStreamLocked(ppDst, pdwSize, pdwRemain);
+	}
 
+	const bool GetTsStreamLocked(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* pdwRemain)
+	{
 		++m_CallCount;
 		const bool bLogThis = m_CallCount <= 10 || (m_CallCount % 200) == 0;
 		if (bLogThis)
@@ -405,17 +464,22 @@ public:
 		const double elapsedSec = std::chrono::duration<double>(now - m_StartTick).count();
 		const double budgetBytes = elapsedSec * m_BytesPerSec;
 		double allowed = budgetBytes - static_cast<double>(m_BytesDelivered);
-		if (allowed <= 0) {
+		if (allowed < 1.0) {
 			if (bLogThis)
 				DLog(L"GetTsStream: no budget yet (elapsedSec=%.3f allowed=%.0f)", elapsedSec, allowed);
 			return false;
 		}
 
 		const size_t toRead = static_cast<size_t>(std::min<double>(allowed, kChunkSize));
+		if (toRead == 0) {
+			return false;
+		}
 		const size_t nRead = fread(m_Buffer.data(), 1, toRead, m_File);
 		if (nRead == 0) {
-			m_Eof = true;
-			DLog(L"GetTsStream: EOF reached, m_BytesDelivered=%zu", m_BytesDelivered);
+			if (feof(m_File) || ferror(m_File)) {
+				m_Eof = true;
+				DLog(L"GetTsStream: EOF/error reached, m_BytesDelivered=%zu", m_BytesDelivered);
+			}
 			return false;
 		}
 
@@ -511,7 +575,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReasonForCall, LPVOID)
 {
 	if (ulReasonForCall == DLL_PROCESS_ATTACH) {
 		g_hModule = hModule;
-		DLog(L"DllMain: DLL_PROCESS_ATTACH, hModule=%p", hModule);
 	}
 	return TRUE;
 }

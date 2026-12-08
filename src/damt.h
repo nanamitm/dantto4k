@@ -34,7 +34,7 @@ public:
         bool indexItemIdFlag;
         uint8_t indexItemCompressionFlag;
         uint32_t indexItemId{0};
-        uint16_t numOfItems;
+        uint16_t numOfItems{0};
         std::list<Item> items;
         std::optional<uint16_t> nodeTag;
 

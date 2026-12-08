@@ -30,7 +30,7 @@ bool MmtGeneralLocationInfo::unpack(Common::ReadStream& stream)
 
 			uint16 = stream.getBe16U();
 			reserved = (uint16 & 0b1110000000000000) >> 13;
-			mpeg2Pid = uint16 & 0x0001111111111111;
+			mpeg2Pid = uint16 & 0x1FFF;
 			break;
 		case 4:
 			stream.read(&ipv6SrcAddr, 16);
@@ -39,13 +39,15 @@ bool MmtGeneralLocationInfo::unpack(Common::ReadStream& stream)
 
 			uint16 = stream.getBe16U();
 			reserved = (uint16 & 0b1110000000000000) >> 13;
-			mpeg2Pid = uint16 & 0x0001111111111111;
+			mpeg2Pid = uint16 & 0x1FFF;
 			break;
 		case 5:
 			urlLength = stream.get8U();
 			urlByte.resize(urlLength);
 			stream.read(urlByte.data(), urlLength);
 			break;
+		default:
+			return false;
 		}
 	}
 	catch (const std::out_of_range&) {

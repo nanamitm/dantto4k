@@ -190,6 +190,13 @@ public:
 
 	void clear() {
 		mapMmtStat.clear();
+		tlvIpv4PacketCount = 0;
+		tlvIpv6PacketCount = 0;
+		tlvHeaderCompressedIpPacketCount = 0;
+		tlvTransmissionControlSignalPacketCount = 0;
+		tlvPacketCount = 0;
+		tlvNullPacketCount = 0;
+		tlvUndefinedCount = 0;
 	}
 
 	void print() const {

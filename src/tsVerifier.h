@@ -60,6 +60,9 @@ public:
 	~TsVerifier();
 
 	void feed(const uint8_t* data, size_t size);
+	// Call at the end of the input: a packet held back while resynchronizing,
+	// waiting for the sync byte after it, is the last one and is processed.
+	void finish();
 
 	const Totals& getTotals() const { return totals; }
 	// nullptr when the PID never appeared.

@@ -15,6 +15,18 @@ MfuProcessResult MpuVideoProcessor::process(MmtStream& mmtStream, const std::vec
     Common::ReadStream stream(data);
     MfuData mfuData;
 
+    const bool isStartOfNal =
+        fragmentationIndicator == FragmentationIndicator::NotFragmented ||
+        fragmentationIndicator == FragmentationIndicator::FirstFragment;
+    if (isStartOfNal && nalUnitSize != 0) {
+        buffer.clear();
+        nalUnitSize = 0;
+        nalUnitType = 0;
+    }
+    if (!isStartOfNal && nalUnitSize == 0) {
+        return MfuProcessResult::dropped();
+    }
+
     if (nalUnitSize == 0) {
         buffer.clear(); // Clear leftover data from the previous NAL unit.
         if (stream.leftBytes() < 4) {
@@ -26,7 +38,7 @@ MfuProcessResult MpuVideoProcessor::process(MmtStream& mmtStream, const std::vec
             clear();
             return MfuProcessResult::dropped();
         }
-        if (nalUnitSize == 0 || stream.leftBytes() == 0) {
+        if (nalUnitSize == 0 || stream.leftBytes() == 0 || nalUnitSize < stream.leftBytes()) {
             clear();
             return MfuProcessResult::dropped();
         }

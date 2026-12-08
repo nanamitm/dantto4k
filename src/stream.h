@@ -53,6 +53,9 @@ public:
     }
 
     size_t peek(void* dst, size_t size) {
+        if (size == 0) {
+            return 0;
+        }
         if (size > leftBytes()) {
             throw std::out_of_range("Access out of bounds");
         }
@@ -116,7 +119,9 @@ private:
         if (sizeof(T) > leftBytes()) {
             throw std::out_of_range("Access out of bounds");
         }
-        return *reinterpret_cast<const T*>(buffer.data() + pos);
+        T value{};
+        std::memcpy(&value, buffer.data() + pos, sizeof(T));
+        return value;
     }
 
     const std::vector<uint8_t>& buffer;

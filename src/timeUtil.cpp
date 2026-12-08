@@ -11,7 +11,12 @@ constexpr int MJD_OFFSET_2 = 14956;
 constexpr uint64_t UNKNOWN_START_TIME = UINT64_C(0xffffffffff);
 
 inline int convertFromBcd(uint64_t value) {
-    return ((value >> 4) & 0xf) * 10 + (value & 0xf);
+    const int hi = static_cast<int>((value >> 4) & 0xf);
+    const int lo = static_cast<int>(value & 0xf);
+    if (hi > 9 || lo > 9) {
+        return -1;
+    }
+    return hi * 10 + lo;
 }
 
 int daysInMonth(int year, int mon) {
@@ -89,9 +94,16 @@ bool EITConvertStartTimeToUnixTime(uint64_t i_date, uint64_t* p_unix_time) {
 }
 
 int EITConvertDuration(uint32_t i_duration) {
-    return convertFromBcd(i_duration >> 16) * 3600 +
-        convertFromBcd(i_duration >> 8) * 60 +
-        convertFromBcd(i_duration);
+    if ((i_duration & 0xFFFFFFU) == 0xFFFFFFU) {
+        return 0;
+    }
+    const int h = convertFromBcd(i_duration >> 16);
+    const int m = convertFromBcd(i_duration >> 8);
+    const int s = convertFromBcd(i_duration);
+    if (h < 0 || m < 0 || s < 0) {
+        return 0;
+    }
+    return h * 3600 + m * 60 + s;
 }
 
 bool isValidEITStartTime(const struct tm& t) {

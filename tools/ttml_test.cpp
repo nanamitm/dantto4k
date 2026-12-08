@@ -221,6 +221,14 @@ int main() {
                   normalized.commands[2].type == SvgPathCommandType::CubicTo,
               "Q and T are exposed to other renderers as cubic curves");
 
+        const auto plus = parse_svg_path("M+100,+200 L+300.5,400 z");
+        check(plus.complete() && plus.commands.size() == 3 &&
+                  plus.commands[0].point.x == 100 && plus.commands[0].point.y == 200 &&
+                  plus.commands[1].point.x == 300.5,
+              "numbers with an explicit '+' sign parse");
+        check(!parse_svg_path("M100,100 L+-5,10 z").complete(),
+              "a doubled sign is not a number");
+
         // The elliptical arc is still unimplemented. It has to stay a clean
         // no-pattern rather than a wrong one, and the parser now names it.
         const auto arcPath = parse_svg_path("M100,100 A400,400 0 1 0 900,900 z");

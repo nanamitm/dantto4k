@@ -15,8 +15,15 @@ public:
     }
 
     void write(const uint8_t* data, size_t size) {
-        if (offset_ + size > BUFFER_SIZE) {
+        if (size == 0) {
+            return;
+        }
+        if (size > BUFFER_SIZE - offset_) {
             flush();
+        }
+        if (size >= BUFFER_SIZE) {
+            stream_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+            return;
         }
         memcpy(buffer_.data() + offset_, data, size);
         offset_ += size;

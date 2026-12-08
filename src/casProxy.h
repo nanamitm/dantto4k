@@ -174,7 +174,7 @@ public:
     bool read(std::string& value) {
         uint32_t size;
         if (!read(size)) return false;
-        if (offset_ + size > buffer_.size()) return false;
+        if (size > buffer_.size() - offset_) return false;
 
         value.assign(buffer_.begin() + offset_, buffer_.begin() + offset_ + size);
         offset_ += size;
@@ -184,7 +184,7 @@ public:
     bool read(std::vector<uint8_t>& value) {
         uint32_t size;
         if (!read(size)) return false;
-        if (offset_ + size > buffer_.size()) return false;
+        if (size > buffer_.size() - offset_) return false;
 
         value.assign(buffer_.begin() + offset_, buffer_.begin() + offset_ + size);
         offset_ += size;
@@ -192,21 +192,21 @@ public:
     }
 
     bool read(uint32_t& value) {
-        if (offset_ + 4 > buffer_.size()) return false;
+        if (4 > buffer_.size() - offset_) return false;
         std::memcpy(&value, &buffer_[offset_], 4);
         offset_ += 4;
         return true;
     }
 
     bool read(uint64_t& value) {
-        if (offset_ + 8 > buffer_.size()) return false;
+        if (8 > buffer_.size() - offset_) return false;
         std::memcpy(&value, &buffer_[offset_], 8);
         offset_ += 8;
         return true;
     }
 
     bool read(bool& value) {
-        if (offset_ + 1 > buffer_.size()) return false;
+        if (1 > buffer_.size() - offset_) return false;
         value = buffer_[offset_] != 0;
         offset_ += 1;
         return true;
@@ -215,7 +215,7 @@ public:
     bool readBe(std::string& value) {
         uint32_t size;
         if (!readBe(size)) return false;
-        if (offset_ + size > buffer_.size()) return false;
+        if (size > buffer_.size() - offset_) return false;
 
         value.assign(buffer_.begin() + offset_, buffer_.begin() + offset_ + size);
         offset_ += size;
@@ -225,7 +225,7 @@ public:
     bool readBe(std::vector<uint8_t>& value) {
         uint32_t size;
         if (!readBe(size)) return false;
-        if (offset_ + size > buffer_.size()) return false;
+        if (size > buffer_.size() - offset_) return false;
 
         value.assign(buffer_.begin() + offset_, buffer_.begin() + offset_ + size);
         offset_ += size;
@@ -233,7 +233,7 @@ public:
     }
 
     bool readBe(uint32_t& value) {
-        if (offset_ + 4 > buffer_.size()) return false;
+        if (4 > buffer_.size() - offset_) return false;
         memcpy(&value, &buffer_[offset_], 4);
         value = swapEndian32(value);
         offset_ += 4;

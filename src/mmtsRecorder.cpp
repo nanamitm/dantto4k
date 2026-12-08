@@ -164,6 +164,8 @@ bool Start(const wchar_t* path, bool overwrite, uint32_t* sessionId)
     }
     if (!session->mapWriter.open(mapPath)) {
         CloseStream(session->decodedStream);
+        std::error_code removeEc;
+        std::filesystem::remove(savePath, removeEc);
         return false;
     }
 
@@ -227,11 +229,15 @@ void WriteDecoded(const uint8_t* data, size_t size)
     std::lock_guard<std::mutex> lock(g_mutex);
     for (auto& item : g_sessions) {
         Session& session = *item.second;
-        session.mapWriter.noteOutputPacket(size);
+        if (session.failed) {
+            continue;
+        }
         session.decodedStream.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
         if (!session.decodedStream) {
             MarkSessionFailed(session);
+            continue;
         }
+        session.mapWriter.noteOutputPacket(size);
     }
 }
 

@@ -152,6 +152,9 @@ constexpr ColorRGBA kB24ColorCLUT[][16] = {
 }
 
 std::pair<uint8_t, uint8_t> findClosestColor(const ColorRGBA& color) {
+    if (color.a < 64) {
+        return { 0, 8 };
+    }
     uint8_t palette = 0;
     uint8_t index = 0;
 	uint32_t distance = 0xFFFFFFFF;

@@ -80,8 +80,8 @@ bool MhAit::Application::unpack(Common::ReadStream& stream) {
 
 bool MhAit::ApplicationIdentifier::unpack(Common::ReadStream& stream) {
     try {
-        organizationId = stream.getBe16U();
-        applicationId = stream.getBe32U();
+        organizationId = stream.getBe32U();
+        applicationId = stream.getBe16U();
     }
     catch (const std::out_of_range&) {
         return false;

@@ -126,6 +126,16 @@ void TsVerifier::feed(const uint8_t* data, size_t size) {
                 return;
             }
             if (carry[0] == kSyncByte) {
+                if (inSyncLoss) {
+                    if (size == 0) {
+                        return;
+                    }
+                    if (data[0] != kSyncByte) {
+                        auto next = std::find(carry.begin() + 1, carry.end(), kSyncByte);
+                        carry.erase(carry.begin(), next);
+                        continue;
+                    }
+                }
                 processPacket(carry.data());
                 inSyncLoss = false;
                 carry.clear();
@@ -167,6 +177,14 @@ void TsVerifier::feed(const uint8_t* data, size_t size) {
         data += kPacketSize;
         size -= kPacketSize;
     }
+}
+
+void TsVerifier::finish() {
+    if (carry.size() == kPacketSize && carry[0] == kSyncByte) {
+        processPacket(carry.data());
+        inSyncLoss = false;
+    }
+    carry.clear();
 }
 
 void TsVerifier::processPacket(const uint8_t* p) {

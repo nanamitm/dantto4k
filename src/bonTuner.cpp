@@ -6,33 +6,35 @@
 #include "mmtsRecorder.h"
 
 bool CBonTuner::init() {
-	HINSTANCE hBonDriverDLL = LoadLibraryA(config.bondriverPath.c_str());
-	if (!hBonDriverDLL) {
+	Release();
+
+	HINSTANCE dll = LoadLibraryA(config.bondriverPath.c_str());
+	if (!dll) {
 		std::cerr << "Failed to load BonDriver: " << std::showbase << std::hex << GetLastError() << std::endl;
 		return false;
 	}
 
 	IBonDriver2* (*CreateBonDriver)();
-	CreateBonDriver = (IBonDriver2 * (*)())GetProcAddress(hBonDriverDLL, "CreateBonDriver");
+	CreateBonDriver = (IBonDriver2 * (*)())GetProcAddress(dll, "CreateBonDriver");
 
 	if (!CreateBonDriver) {
-		FreeLibrary(hBonDriverDLL);
-		hBonDriverDLL = NULL;
+		FreeLibrary(dll);
 
 		std::cerr << "Failed to get address CreateBonDriver()" << std::endl;
 		return false;
 	}
-	
-	pBonDriver2 = CreateBonDriver();
 
-	if (!pBonDriver2) {
-		FreeLibrary(hBonDriverDLL);
-		hBonDriverDLL = NULL;
+	IBonDriver2* driver = CreateBonDriver();
+	if (!driver) {
+		FreeLibrary(dll);
 
 		std::cerr << "Failed to get IBonDriver" << std::endl;
 		return false;
 	}
 
+	std::lock_guard<std::mutex> lock(mutex);
+	hBonDriverDLL = static_cast<void*>(dll);
+	pBonDriver2 = driver;
 	return true;
 }
 
@@ -67,9 +69,13 @@ const uint32_t CBonTuner::GetReadyCount(void) {
 }
 
 const bool CBonTuner::GetTsStream(uint8_t* pDst, uint32_t* pdwSize, uint32_t* pdwRemain) {
+	if (!pDst || !pdwSize || !pdwRemain) {
+		return false;
+	}
+	std::lock_guard<std::mutex> lock(mutex);
 	uint8_t* pSrc = nullptr;
-	bool ret = GetTsStream(&pSrc, pdwSize, pdwRemain);
-	if (ret && *pdwSize) {
+	bool ret = getTsStreamLocked(&pSrc, pdwSize, pdwRemain);
+	if (ret && pSrc && *pdwSize) {
 		memcpy(pDst, pSrc, *pdwSize);
 	}
 
@@ -77,7 +83,14 @@ const bool CBonTuner::GetTsStream(uint8_t* pDst, uint32_t* pdwSize, uint32_t* pd
 }
 
 const bool CBonTuner::GetTsStream(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* pdwRemain) {
+	if (!ppDst || !pdwSize || !pdwRemain) {
+		return false;
+	}
 	std::lock_guard<std::mutex> lock(mutex);
+	return getTsStreamLocked(ppDst, pdwSize, pdwRemain);
+}
+
+const bool CBonTuner::getTsStreamLocked(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* pdwRemain) {
 	*ppDst = nullptr;
 	*pdwSize = 0;
 	*pdwRemain = 0;
@@ -87,24 +100,27 @@ const bool CBonTuner::GetTsStream(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* 
 		return pBonDriver2->GetTsStream(ppDst, pdwSize, pdwRemain);
 	}
 
+	constexpr size_t kMaxPullBytes = 32 * 1024 * 1024;
+	constexpr size_t kMaxPullIterations = 1024;
+	size_t pulledBytes = 0;
 	bool ret;
-	do {
+	for (size_t iter = 0; iter < kMaxPullIterations; ++iter) {
 		uint8_t* source = nullptr;
 		uint32_t sourceSize = 0;
 		uint32_t sourceRemain = 0;
 		ret = pBonDriver2->GetTsStream(&source, &sourceSize, &sourceRemain);
-		if (ret) {
+		if (ret && source != nullptr && sourceSize != 0) {
 			if (g_bonDriverContext.mmtsDumpFs && !config.decodeDump) {
-                g_bonDriverContext.mmtsDumpFs->write((char*)source, sourceSize);
+				g_bonDriverContext.mmtsDumpFs->write((char*)source, sourceSize);
 			}
-		
-			if (sourceSize != 0) {
-				inputBuffer.insert(inputBuffer.end(), source, source + sourceSize);
-			}
+			inputBuffer.insert(inputBuffer.end(), source, source + sourceSize);
+			pulledBytes += sourceSize;
 		}
-		if (!ret || sourceRemain == 0) break;
-	} while (true);
-	
+		if (!ret || sourceRemain == 0 || source == nullptr || sourceSize == 0 || pulledBytes >= kMaxPullBytes) {
+			break;
+		}
+	}
+
 	MmtTlv::Common::ReadStream input(inputBuffer);
 	while (!input.isEof()) {
 		MmtTlv::DemuxStatus status = g_bonDriverContext.demuxer.demux(input);
@@ -127,7 +143,8 @@ const bool CBonTuner::GetTsStream(uint8_t** ppDst, uint32_t* pdwSize, uint32_t* 
 		return false;
 	}
 
-	outputBuffer = std::move(g_bonDriverContext.remuxOutput);
+	outputBuffer.swap(g_bonDriverContext.remuxOutput);
+	g_bonDriverContext.remuxOutput.clear();
 
 	*ppDst = outputBuffer.data();
 	*pdwSize = static_cast<uint32_t>(outputBuffer.size());
@@ -214,6 +231,13 @@ const uint32_t CBonTuner::GetCurChannel(void) {
 }
 
 void CBonTuner::Release(void) {
-	if (!pBonDriver2) return;
-	return pBonDriver2->Release();
+	std::lock_guard<std::mutex> lock(mutex);
+	if (pBonDriver2) {
+		pBonDriver2->Release();
+		pBonDriver2 = nullptr;
+	}
+	if (hBonDriverDLL) {
+		FreeLibrary(static_cast<HINSTANCE>(hBonDriverDLL));
+		hBonDriverDLL = nullptr;
+	}
 }
