@@ -324,8 +324,15 @@ void RemuxerHandler::convertAndWriteSubtitle(const MmtTlv::MmtStream& mmtStream,
         return;
     }
 
-    uint64_t base = basePts.value_or(clockPts);
-    uint64_t firstPts = base + output.front().begin.value_or(0) * 90;
+    // Signed until the final PTS: with a PTS offset (an editor exporting a cut
+    // that starts after the program did), TTML time zero lands before PTS 0
+    // while the cues themselves land after it.
+    const int64_t clock = static_cast<int64_t>(clockPts);
+    const auto beginPts = [](const B24SubtitleOutput& out) {
+        return static_cast<int64_t>(out.begin.value_or(0)) * 90;
+    };
+    int64_t base = basePts.value_or(clock);
+    int64_t firstPts = base + beginPts(output.front());
 
     // A reference time far ahead of the clock is not a caption scheduled for
     // later, it is a broken descriptor - a stale reference carried over from a
@@ -333,13 +340,13 @@ void RemuxerHandler::convertAndWriteSubtitle(const MmtTlv::MmtStream& mmtStream,
     // document there means it is never shown, so fall back to the clock.
     // Captions are muxed close to the time they are displayed; the window only
     // has to be wide enough to cover that lead.
-    if (clockPts != 0 && firstPts > clockPts + kMaxSubtitleLead90k) {
+    if (clockPts != 0 && firstPts > clock + static_cast<int64_t>(kMaxSubtitleLead90k)) {
         subtitleDebugLog("subtitle reference time implausible, using clock"
             " base=" + std::to_string(base) +
             " first=" + std::to_string(firstPts) +
             " clock=" + std::to_string(clockPts));
-        base = clockPts;
-        firstPts = base + output.front().begin.value_or(0) * 90;
+        base = clock;
+        firstPts = base + beginPts(output.front());
     }
 
     // One shift for the whole document. Anchoring each cue on the clock
@@ -347,13 +354,13 @@ void RemuxerHandler::convertAndWriteSubtitle(const MmtTlv::MmtStream& mmtStream,
     // cues onto a single timestamp and makes fixed-duration captions overlap.
     // Outputs arrive in ascending time order (build_render_actions() walks a
     // time-ordered map), so the first one carries the earliest offset.
-    const uint64_t shift = firstPts < clockPts ? clockPts - firstPts : 0;
+    const int64_t shift = firstPts < clock ? clock - firstPts : 0;
 
     subtitleDebugLog("subtitle timeline stream=" + std::to_string(mmtStream.getStreamIndex()) +
         " base=" + std::to_string(base) +
         " first=" + std::to_string(firstPts) +
         " clock=" + std::to_string(clockPts) +
-        " lead=" + std::to_string(static_cast<int64_t>(firstPts) - static_cast<int64_t>(clockPts)) +
+        " lead=" + std::to_string(firstPts - clock) +
         " shift=" + std::to_string(shift));
 
     for (const auto& pesData : output) {
@@ -362,7 +369,8 @@ void RemuxerHandler::convertAndWriteSubtitle(const MmtTlv::MmtStream& mmtStream,
         // and this is the clear-screen statement. Both belong at the document
         // base. A clear additionally must not be scheduled ahead of the clock,
         // or what is on screen stays there until the clock catches up.
-        uint64_t pts = base + pesData.begin.value_or(0) * 90 + shift;
+        const int64_t signedPts = base + beginPts(pesData) + shift;
+        uint64_t pts = signedPts > 0 ? static_cast<uint64_t>(signedPts) : 0;
         if (pesData.clear && clockPts != 0 && pts > clockPts) {
             pts = clockPts;
         }
@@ -384,14 +392,19 @@ void RemuxerHandler::forwardCaptionToApplication(const MmtTlv::MmtStream& mmtStr
     std::optional<uint64_t> pts;
     if (mfuData.subtitleDataType == 0) {
         const uint64_t clockPts = lastPcr / 300;
+        const int64_t clock = static_cast<int64_t>(clockPts);
         auto base = subtitleInfo.tmd == 0b1111 ? std::nullopt : subtitleBasePts(subtitleInfo);
-        if (base && clockPts != 0 && *base > clockPts + kMaxSubtitleLead90k) {
-            base = clockPts;
+        if (base && clockPts != 0 && *base > clock + static_cast<int64_t>(kMaxSubtitleLead90k)) {
+            base = clock;
         }
         if (!base && clockPts != 0) {
-            base = clockPts;
+            base = clock;
         }
-        pts = base;
+        // The field cannot hold a time zero before PTS 0; the application
+        // then sees the earliest PTS there is.
+        if (base) {
+            pts = *base > 0 ? static_cast<uint64_t>(*base) : 0;
+        }
     }
     MmtTlv::AppDataTransport::Caption caption;
     caption.componentTag = mmtStream.getComponentTag();
@@ -409,8 +422,11 @@ void RemuxerHandler::forwardCaptionToApplication(const MmtTlv::MmtStream& mmtStr
 }
 
 // The PTS that TTML time zero maps to, or nullopt when the stream signalled no
-// usable reference time and the media clock has to stand in.
-std::optional<uint64_t> RemuxerHandler::subtitleBasePts(
+// usable reference time and the media clock has to stand in. It is negative
+// when the PTS offset moves time zero before PTS 0 (an exported cut that
+// starts after the program did); the cues are still placed from it, so it is
+// not clamped here.
+std::optional<int64_t> RemuxerHandler::subtitleBasePts(
     const MmtTlv::AdditionalAribSubtitleInfo& subtitleInfo) const {
     // reference_start_time is only carried when tmd is 0b0010. Every other
     // value leaves it zero-initialized, and a zero NTP timestamp converts to a
@@ -425,7 +441,7 @@ std::optional<uint64_t> RemuxerHandler::subtitleBasePts(
         return std::nullopt;
     }
 
-    return applyPtsOffset(static_cast<uint64_t>(pts), ptsOffset90k);
+    return pts - ptsOffset90k;
 }
 
 void RemuxerHandler::onPacketDrop(uint16_t packetId, const MmtTlv::MmtStream* mmtStream) {
