@@ -22,7 +22,7 @@ public:
     };
 
     bool open(const std::filesystem::path& path, Format format = Format::Binary);
-    void close();
+    bool close();
     bool isOpen() const { return !path.empty(); }
 
     void setDemuxer(MmtTlvDemuxer& value) { demuxer = &value; }
